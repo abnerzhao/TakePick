@@ -1,52 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
     <linearGradient id="tile" x1=".15" y1="0" x2=".82" y2="1">
-      <stop stop-color="#fffefa"/>
-      <stop offset=".55" stop-color="#faf4eb"/>
-      <stop offset="1" stop-color="#ebe0d2"/>
+      <stop stop-color="#fffefa"/><stop offset=".55" stop-color="#faf4eb"/><stop offset="1" stop-color="#ebe0d2"/>
     </linearGradient>
     <linearGradient id="tileRim" x1="0" y1="0" x2="0" y2="1">
-      <stop stop-color="#ffffff" stop-opacity=".9"/>
-      <stop offset=".5" stop-color="#dfcbb6" stop-opacity=".35"/>
-      <stop offset="1" stop-color="#c4a78a" stop-opacity=".55"/>
+      <stop stop-color="#ffffff" stop-opacity=".9"/><stop offset=".5" stop-color="#dfcbb6" stop-opacity=".35"/><stop offset="1" stop-color="#c4a78a" stop-opacity=".55"/>
     </linearGradient>
-    <linearGradient id="foldTop" x1="0" y1=".75" x2="1" y2=".2">
-      <stop stop-color="#7c553b"/>
-      <stop offset=".32" stop-color="#b58865"/>
-      <stop offset=".68" stop-color="#e5c5a7"/>
-      <stop offset="1" stop-color="#b98b68"/>
+    <linearGradient id="strip" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#e5cfb8"/><stop offset=".5" stop-color="#ebd9c6"/><stop offset="1" stop-color="#d7bc9f"/>
     </linearGradient>
-    <linearGradient id="foldBottom" x1="0" y1=".85" x2="1" y2=".15">
-      <stop stop-color="#b98b68"/>
-      <stop offset=".38" stop-color="#e5c5a7"/>
-      <stop offset=".72" stop-color="#b28461"/>
-      <stop offset="1" stop-color="#7c553b"/>
+    <linearGradient id="picked" x1=".1" y1="0" x2=".9" y2="1">
+      <stop stop-color="#e3bc97"/><stop offset=".5" stop-color="#cc986c"/><stop offset="1" stop-color="#ad794f"/>
     </linearGradient>
-    <linearGradient id="ribbon" x1=".1" y1="0" x2=".9" y2="1">
-      <stop stop-color="#dfb792"/>
-      <stop offset=".48" stop-color="#d09f75"/>
-      <stop offset="1" stop-color="#bc8960"/>
+    <linearGradient id="window" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fffdf9"/><stop offset="1" stop-color="#f3e5d5"/>
     </linearGradient>
-    <mask id="perforations">
+    <mask id="stripHoles">
       <rect width="128" height="128" fill="white"/>
       <g fill="black">
-        <rect x="39" y="63" width="9" height="11" rx="2.4" transform="rotate(6 43.5 68.5)"/>
-        <rect x="56" y="61" width="9" height="11" rx="2.4" transform="rotate(-11 60.5 66.5)"/>
-        <rect x="73" y="55" width="9" height="11" rx="2.4" transform="rotate(-13 77.5 60.5)"/>
+        <rect x="20" y="48.5" width="5.5" height="4.2" rx="1.2"/>
+        <rect x="29.5" y="48.5" width="5.5" height="4.2" rx="1.2"/>
+        <rect x="20" y="74.3" width="5.5" height="4.2" rx="1.2"/>
+        <rect x="29.5" y="74.3" width="5.5" height="4.2" rx="1.2"/>
+        <rect x="93" y="48.5" width="5.5" height="4.2" rx="1.2"/>
+        <rect x="102.5" y="48.5" width="5.5" height="4.2" rx="1.2"/>
+        <rect x="93" y="74.3" width="5.5" height="4.2" rx="1.2"/>
+        <rect x="102.5" y="74.3" width="5.5" height="4.2" rx="1.2"/>
       </g>
     </mask>
   </defs>
   <rect x="7" y="8.5" width="114" height="114" rx="27" fill="#9a795c" opacity=".18"/>
   <rect x="7" y="6" width="114" height="114" rx="27" fill="url(#tile)"/>
   <rect x="7.5" y="6.5" width="113" height="113" rx="26.5" fill="none" stroke="url(#tileRim)" stroke-width="1"/>
-  <g transform="translate(0 2.5) rotate(-5 64 64)" fill="#7d583d" opacity=".1">
-    <path d="M29 61V51c0-19 19-28 45-28q3 0 3 3v13q0 2-3 2c-19 0-33 6-42 18z"/>
-    <path d="M99 63v15c0 15-17 24-39 27q-3 0-3-3V90q0-2 3-3c17-2 29-9 36-21z"/>
-    <path d="M29 48c4 9 15 11 26 8l19-7c15-5 25-2 25 12v17c-4-9-13-10-24-6l-19 8c-15 6-27 1-27-12z" mask="url(#perforations)"/>
-  </g>
-  <g transform="rotate(-5 64 64)">
-    <path d="M29 61V51c0-19 19-28 45-28q3 0 3 3v13q0 2-3 2c-19 0-33 6-42 18z" fill="url(#foldTop)"/>
-    <path d="M99 63v15c0 15-17 24-39 27q-3 0-3-3V90q0-2 3-3c17-2 29-9 36-21z" fill="url(#foldBottom)"/>
-    <path d="M29 48c4 9 15 11 26 8l19-7c15-5 25-2 25 12v17c-4-9-13-10-24-6l-19 8c-15 6-27 1-27-12z" fill="url(#ribbon)" mask="url(#perforations)"/>
+  <g transform="rotate(-7 64 63)">
+    <rect x="15" y="44.5" width="98" height="38" rx="6.5" fill="url(#strip)" mask="url(#stripHoles)"/>
+    <rect x="37" y="38.5" width="54" height="52" rx="11" fill="#7c5539" opacity=".2"/>
+    <rect x="37" y="35" width="54" height="52" rx="11" fill="url(#picked)"/>
+    <rect x="37.75" y="35.75" width="52.5" height="50.5" rx="10.25" fill="none" stroke="#fff7ec" stroke-opacity=".36" stroke-width="1"/>
+    <rect x="40.8" y="54.5" width="2.2" height="13" rx="1.1" fill="#fff7ec" opacity=".82"/>
+    <rect x="85" y="54.5" width="2.2" height="13" rx="1.1" fill="#fff7ec" opacity=".82"/>
+    <rect x="46" y="41.5" width="36" height="39" rx="5.5" fill="url(#window)"/>
+    <path d="M59.5 54Q59.5 51.8 61.4 52.9L72.6 59.4Q74.5 60.5 72.6 61.6L61.4 68.1Q59.5 69.2 59.5 67Z" fill="#b47e54"/>
   </g>
 </svg>
