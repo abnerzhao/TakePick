@@ -21,14 +21,18 @@ class Library {
     this.clips = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : []
     if (!Array.isArray(this.clips) || this.clips.some(c => !c?.id || typeof c.path !== 'string'))
       throw new Error('素材库格式无效：' + this.file)
+    this.byId = new Map(this.clips.map(c => [c.id, c]))
   }
   commit(items) {
     fs.writeFileSync(this.file + '.tmp', JSON.stringify(items), { mode: 0o600 })
     fs.renameSync(this.file + '.tmp', this.file)
     this.clips = items
+    this.byId = new Map(items.map(c => [c.id, c]))
   }
+  has(id) { return this.byId.has(id) }
+  findPath(id) { return this.byId.get(id)?.path }
   get(id) {
-    const clip = this.clips.find(c => c.id === id)
+    const clip = this.byId.get(id)
     if (!clip) throw new Error('未找到素材')
     return clip
   }

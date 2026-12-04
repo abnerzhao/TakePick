@@ -1,17 +1,41 @@
-'use strict'
+import { clamp, clock, formatSize } from './utils.js'
+import { ThumbManager } from './thumbs.js'
+
 if (navigator.platform.includes('Mac')) document.documentElement.classList.add('mac')
 const $ = id => document.getElementById(id)
-const api = window.clipkeeper
+const api = window.takepick
 api.onFullscreen(active => document.documentElement.classList.toggle('window-fullscreen', active))
+
 const video = $('video')
 let clips = [], selected, busy = false, generation = 0
 let pendingWrite = Promise.resolve(), writeError
+let editTimer, pendingEdit
 const compatible = new Set()
+const undoStacks = new Map()
+const rates = [1, 1.5, 2, 0.5]
+let rateIndex = 0
+
 const duration = () => Number.isFinite(video.duration) ? video.duration : 0
 const outPoint = () => Math.min(selected?.end ?? duration(), duration())
-const clock = seconds => {
-  const ms = Math.round(Math.max(0, seconds || 0) * 1000)
-  return String(Math.floor(ms / 60000)).padStart(2,'0') + ':' + String(Math.floor(ms / 1000) % 60).padStart(2,'0') + '.' + String(ms % 1000).padStart(3,'0')
+const hasSelection = () => !!selected && duration() > 0 &&
+  (selected.start > 0.0005 || outPoint() < duration() - 0.0005)
+
+// Theme preference: auto -> light -> dark
+const themeModes = ['auto', 'light', 'dark']
+const themeLabels = { auto: '主题：跟随系统', light: '主题：浅色', dark: '主题：深色' }
+function applyTheme(mode) {
+  const valid = themeModes.includes(mode) ? mode : 'auto'
+  if (valid === 'auto') delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = valid
+  $('themeToggle').title = themeLabels[valid]
+  $('themeToggle').dataset.mode = valid
+}
+applyTheme(localStorage.getItem('theme') || 'auto')
+$('themeToggle').onclick = () => {
+  const current = $('themeToggle').dataset.mode || 'auto'
+  const next = themeModes[(themeModes.indexOf(current) + 1) % themeModes.length]
+  localStorage.setItem('theme', next)
+  applyTheme(next)
 }
 
 let feedbackTimer
@@ -20,7 +44,6 @@ function updateFeedbackLifetime() {
   if (!busy && !$('dismiss').hidden) return
   if (!busy) feedbackTimer = setTimeout(() => { $('feedback').hidden = true }, 5000)
 }
-
 $('dismiss').onclick = () => { $('feedback').hidden = true }
 
 function status(message, error = false) {
@@ -33,72 +56,10 @@ function status(message, error = false) {
 function fail(error) {
   status(String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), true)
 }
-const thumbs = new Map(), attempted = new Set(), thumbQueue = new Set()
-let makingThumb = false
-function applyThumb(tile, url) {
-  const img = document.createElement('img')
-  img.alt = ''; img.src = url
-  tile.replaceChildren(img)
-}
-const thumbObserver = new IntersectionObserver(entries => {
-  for (const entry of entries) {
-    const id = entry.target.dataset.clip
-    if (entry.isIntersecting && !attempted.has(id)) thumbQueue.add(id)
-    else if (!entry.isIntersecting) thumbQueue.delete(id)
-  }
-  pumpThumbs()
-}, { root:$('items') })
 
-async function pumpThumbs() {
-  if (makingThumb) return
-  makingThumb = true
-  try {
-    for (const id of thumbQueue) {
-      thumbQueue.delete(id)
-      if (attempted.has(id) || !clips.some(c => c.id === id)) continue
-      attempted.add(id)
-      const v = document.createElement('video')
-      v.muted = true
-      try {
-        const data = await new Promise(resolve => {
-          const timeout = setTimeout(() => finish(null), 3500)
-          function finish(value) {
-            clearTimeout(timeout)
-            v.onloadeddata = v.onseeked = v.onerror = null
-            resolve(value)
-          }
-          function capture() {
-            const canvas = document.createElement('canvas')
-            canvas.width = 120; canvas.height = 76
-            const ctx = canvas.getContext('2d')
-            const scale = Math.max(120 / v.videoWidth, 76 / v.videoHeight)
-            const w = v.videoWidth * scale, h = v.videoHeight * scale
-            try {
-              ctx.drawImage(v,(120 - w) / 2,(76 - h) / 2,w,h)
-              finish(canvas.toDataURL('image/jpeg',0.72))
-            } catch { finish(null) }
-          }
-          v.onloadeddata = () => {
-            if (v.duration > 0.12) { v.onseeked = capture; v.currentTime = Math.min(1, v.duration / 4) }
-            else capture()
-          }
-          v.onerror = () => finish(null)
-          v.crossOrigin = 'anonymous'
-          v.src = 'clip://source/' + id
-        })
-        if (data) {
-          thumbs.set(id,data)
-          const tile = document.querySelector('[data-clip="' + CSS.escape(id) + '"]')
-          if (tile) applyThumb(tile,data)
-        }
-      } finally { v.removeAttribute('src'); v.load() }
-    }
-  } finally { makingThumb = false }
-}
+const thumbs = new ThumbManager($('items'), id => clips.some(c => c.id === id))
 
-const trimTrack = $('trimTrack')
-let trimDrag
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
+// Sidebar resizer
 const divider = $('divider')
 function setSidebarWidth(px) {
   const width = Math.round(clamp(px, 212, window.innerWidth - 400))
@@ -130,12 +91,38 @@ divider.ondblclick = () => {
   localStorage.removeItem('sidebarWidth')
 }
 divider.onkeydown = event => {
-  if (!['ArrowLeft','ArrowRight'].includes(event.key)) return
+  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
   event.preventDefault()
   setSidebarWidth($('library').offsetWidth + (event.key === 'ArrowLeft' ? -16 : 16))
   localStorage.setItem('sidebarWidth', $('library').offsetWidth)
 }
 
+// Undo history per clip
+function pushUndo(clip) {
+  if (!clip) return
+  const stack = undoStacks.get(clip.id) || []
+  const snapshot = { start: clip.start, end: clip.end, cuts: [...(clip.cuts || [])] }
+  const prev = stack[stack.length - 1]
+  if (prev && prev.start === snapshot.start && prev.end === snapshot.end &&
+      prev.cuts.length === snapshot.cuts.length && prev.cuts.every((v, i) => v === snapshot.cuts[i])) return
+  stack.push(snapshot)
+  if (stack.length > 30) stack.shift()
+  undoStacks.set(clip.id, stack)
+}
+function undoEdit() {
+  if (!selected) return
+  const stack = undoStacks.get(selected.id)
+  if (!stack?.length) return
+  const prev = stack.pop()
+  video.pause()
+  video.currentTime = prev.start
+  edit(prev, { immediate: true, recordUndo: false })
+  status('已撤销上一步调整')
+}
+
+// Trackpad pinch zoom selection (debounced persistence)
+const trimTrack = $('trimTrack')
+let trimDrag
 function pinchSelection(event) {
   if (!event.ctrlKey || !selected || !duration()) return
   event.preventDefault()
@@ -148,9 +135,9 @@ function pinchSelection(event) {
   if (left === start && right === end) return
   video.pause()
   if (video.currentTime < left || video.currentTime > right) video.currentTime = left
-  edit({ start:left, end:right >= total ? null : right })
+  edit({ start: left, end: right >= total ? null : right }, { immediate: false, recordUndo: false })
 }
-for (const target of [$('ruler'), $('segments')]) target.addEventListener('wheel', pinchSelection, { passive:false })
+for (const target of [$('ruler'), $('segments')]) target.addEventListener('wheel', pinchSelection, { passive: false })
 
 async function showMetadata(clip, version) {
   const list = $('metadata')
@@ -158,7 +145,7 @@ async function showMetadata(clip, version) {
   try {
     const data = await api.metadata(clip.id)
     if (version !== generation) return
-    const size = data.size >= 1e6 ? (data.size / 1e6).toFixed(1) + ' MB' : (data.size / 1e3).toFixed(1) + ' KB'
+    const size = formatSize(data.size)
     for (const [label, value] of [['分辨率', data.resolution], ['帧率', data.fps && data.fps + ' fps'],
       ['格式', [data.format, data.codec].filter(Boolean).join(' / ')], ['文件大小', size], ['拍摄设备', data.device]]) {
       if (!value) continue
@@ -167,16 +154,23 @@ async function showMetadata(clip, version) {
       item.title = label + '：' + value
       list.append(item)
     }
+    if (data.hdr) {
+      const badge = document.createElement('span')
+      badge.className = 'badge-hdr'
+      badge.textContent = 'HDR'
+      badge.title = '检测到 HDR 素材，导出重编码为 H.264 8-bit 时建议另存为新文件或使用快速无损切分'
+      list.append(badge)
+    }
   } catch {
     if (version === generation) list.textContent = '无法读取原文件信息'
   }
 }
 
+// Trim track pointer drag
 function pointTime(clientX) {
   const box = trimTrack.getBoundingClientRect()
   return clamp((clientX - box.left) / box.width, 0, 1) * duration()
 }
-
 trimTrack.onpointerdown = event => {
   if (event.button !== 0 || !event.isPrimary || trimDrag || busy || !selected || !duration() || video.error) return
   event.preventDefault()
@@ -184,18 +178,16 @@ trimTrack.onpointerdown = event => {
   const whole = start === 0 && end === duration()
   const mode = event.shiftKey ? 'draw' : event.target.dataset.edge ||
     (event.target === $('trimBand') && !whole ? 'move' : 'draw')
-  trimDrag = { id:event.pointerId, mode, anchor, clientX:event.clientX, start, end, moved:false, previousTime:video.currentTime }
+  trimDrag = { id: event.pointerId, mode, anchor, clientX: event.clientX, start, end, moved: false, previousTime: video.currentTime }
   video.pause()
   trimTrack.setPointerCapture(event.pointerId)
 }
-
 function updateDrag(event) {
   const drag = trimDrag
   if (!drag || drag.id !== event.pointerId) return
   if (!drag.moved && Math.abs(event.clientX - drag.clientX) < 2) return
   drag.moved = true
   const time = pointTime(event.clientX), total = duration()
-  // Preserve the grab offset while resizing.
   const box = trimTrack.getBoundingClientRect()
   const delta = (event.clientX - drag.clientX) * total / box.width
   const start = selected.start, end = outPoint()
@@ -234,7 +226,7 @@ function finishDrag(commit) {
   trimDrag = null
   if (trimTrack.hasPointerCapture(drag.id)) trimTrack.releasePointerCapture(drag.id)
   if (commit && drag.moved && drag.end > drag.start) {
-    edit({ start:drag.start, end:drag.end === duration() ? null : drag.end })
+    edit({ start: drag.start, end: drag.end === duration() ? null : drag.end })
   } else {
     if (drag.moved && duration()) video.currentTime = drag.previousTime
     controls()
@@ -250,12 +242,15 @@ trimTrack.onlostpointercapture = trimTrack.onpointercancel = event => {
 }
 window.addEventListener('blur', () => finishDrag(false))
 
+// Sidebar rendering (structural rebuild vs lightweight state sync)
 function clipRow(clip) {
   const row = document.createElement('button')
   row.className = 'item' + (clip.id === selected?.id ? ' active' : '')
+  row.dataset.id = clip.id
   row.disabled = busy
   const format = document.createElement('span')
-  format.className = 'format'; format.textContent = clip.name.split('.').pop().toUpperCase()
+  format.className = 'format'
+  format.textContent = clip.name.split('.').pop().toUpperCase()
   const info = document.createElement('span')
   info.className = 'item-text'
   const name = document.createElement('strong')
@@ -266,23 +261,23 @@ function clipRow(clip) {
     note.textContent = clip.note
     info.append(note)
   }
-  format.dataset.clip = clip.id
-  if (thumbs.has(clip.id)) applyThumb(format, thumbs.get(clip.id))
-  else thumbObserver.observe(format)
-  row.append(format, info); row.title = clip.path
+  thumbs.observe(format, clip.id)
+  row.append(format, info)
+  row.title = clip.path
   row.onclick = () => { if (clip !== selected) select(clip) }
   return row
 }
 
 const collapsed = new Set()
 const searchCollapsed = new Set()
-const folderOrder = new Intl.Collator('zh-CN', { numeric:true })
+const folderOrder = new Intl.Collator('zh-CN', { numeric: true })
 
 function renderFolders(parent, branch, closed) {
   const groups = [...branch.children.values()].sort((a, b) => folderOrder.compare(a.name, b.name))
   for (const group of groups) {
     const details = document.createElement('details')
     details.className = 'folder'
+    details.dataset.folder = group.path
     details.open = !closed.has(group.path)
     const summary = document.createElement('summary')
     summary.title = group.path
@@ -304,9 +299,9 @@ function renderFolders(parent, branch, closed) {
   for (const clip of branch.clips) parent.append(clipRow(clip))
 }
 
-function list() {
+function renderList() {
   const query = $('search').value.trim().toLowerCase()
-  const tree = { children:new Map(), clips:[] }
+  const tree = { children: new Map(), clips: [] }
   let matches = 0
   for (const clip of clips) {
     const folderName = clip.folders.map(f => f.name).join('/')
@@ -315,14 +310,14 @@ function list() {
     let branch = tree
     for (const folder of clip.folders) {
       if (!branch.children.has(folder.path)) {
-        branch.children.set(folder.path, { ...folder, count:0, children:new Map(), clips:[] })
+        branch.children.set(folder.path, { ...folder, count: 0, children: new Map(), clips: [] })
       }
       branch = branch.children.get(folder.path)
       branch.count++
     }
     branch.clips.push(clip)
   }
-  thumbObserver.disconnect()
+  thumbs.disconnect()
   $('items').replaceChildren()
   renderFolders($('items'), tree, query ? searchCollapsed : collapsed)
   if (!matches && query) {
@@ -331,8 +326,40 @@ function list() {
     $('items').append(hint)
   }
   $('total').textContent = clips.length
-
 }
+
+function syncSidebarState() {
+  const activeId = selected?.id
+  for (const row of $('items').querySelectorAll('.item')) {
+    row.classList.toggle('active', row.dataset.id === activeId)
+    row.disabled = busy
+  }
+  if (selected?.folders) {
+    for (const folder of selected.folders) {
+      const details = $('items').querySelector('details[data-folder="' + CSS.escape(folder.path) + '"]')
+      if (details && !details.open) details.open = true
+    }
+  }
+}
+
+function syncActiveNote(clip) {
+  const row = $('items').querySelector('.item[data-id="' + CSS.escape(clip.id) + '"]')
+  if (!row) return
+  const info = row.querySelector('.item-text')
+  let noteEl = info.querySelector('small')
+  const text = clip.note?.trim() || ''
+  if (text) {
+    if (!noteEl) {
+      noteEl = document.createElement('small')
+      info.append(noteEl)
+    }
+    noteEl.textContent = clip.note
+  } else if (noteEl) {
+    noteEl.remove()
+  }
+}
+
+// Segments & cut markers
 function segmentIndex() {
   if (!selected?.cuts?.length) return -1
   const boundaries = [0, ...selected.cuts, duration()]
@@ -344,12 +371,26 @@ function chooseSegment(index, cuts = selected.cuts) {
   video.pause()
   const start = index === 0 ? 0 : cuts[index - 1]
   video.currentTime = start
-  edit({ cuts, start, end:cuts[index] ?? null })
+  edit({ cuts, start, end: cuts[index] ?? null })
+}
+
+function renderCutMarkers() {
+  const container = $('cutMarkers')
+  container.replaceChildren()
+  const total = duration()
+  if (!total || !selected?.cuts?.length) return
+  for (const cut of selected.cuts) {
+    const line = document.createElement('i')
+    line.className = 'cut-line'
+    line.style.left = clamp(100 * cut / total, 0, 100) + '%'
+    container.append(line)
+  }
 }
 
 function renderSegments() {
   const group = $('segments')
   group.replaceChildren()
+  renderCutMarkers()
   group.hidden = !duration() || !selected?.cuts?.length
   if (group.hidden) return
   const active = segmentIndex()
@@ -389,100 +430,213 @@ function renderSegments() {
 
 function controls() {
   const ready = !!selected && duration() > 0 && !video.error
-  for (const id of ['play','seek','newFile']) $(id).disabled = busy || !ready
+  for (const id of ['play', 'seek', 'newFile', 'mute', 'rate']) $(id).disabled = busy || !ready
   const time = video.currentTime
   $('split').disabled = busy || !ready || time < 0.001 || duration() - time < 0.001 ||
     !!selected?.cuts?.some(cut => Math.abs(cut - time) < 0.001)
   $('capture').disabled = busy || !ready || video.seeking || video.readyState < 2
   $('overwrite').disabled = busy || !ready || !/\.(mp4|m4v|mov)$/i.test(selected?.name || '')
-  for (const id of ['remove','reveal','importFiles','importFolder','firstImport','makeProxy']) $(id).disabled = busy
-  $('seek').max = duration() || 1
+  for (const id of ['remove', 'reveal', 'importFiles', 'importFolder', 'firstImport', 'makeProxy']) $(id).disabled = busy
+  $('clipNote').disabled = busy || !selected
+  const total = duration() || 1
+  $('seek').max = total
   $('seek').value = video.currentTime || 0
   $('position').textContent = clock(video.currentTime)
   $('duration').textContent = clock(duration())
   const start = trimDrag?.start ?? selected?.start ?? 0, end = trimDrag?.end ?? outPoint()
-  const band = $('trimBand'), total = duration() || 1
-  $('rangeLabel').hidden = !ready || (start === 0 && end === total)
+  const fullRange = start === 0 && end === total
+  $('rangeLabel').hidden = !ready || fullRange
   $('rangeLabel').textContent = '选区  ' + clock(start) + ' – ' + clock(end)
+  $('resetRange').hidden = !ready || fullRange
+  $('resetRange').disabled = busy
+  const band = $('trimBand')
   band.hidden = !ready
   band.style.left = (100 * start / total) + '%'
   band.style.right = (100 * (1 - end / total)) + '%'
-  band.classList.toggle('full', start === 0 && end === total)
+  band.classList.toggle('full', fullRange)
+  const playhead = $('playhead')
+  playhead.hidden = !ready
+  if (ready) playhead.style.left = clamp(100 * (video.currentTime || 0) / total, 0, 100) + '%'
   $('play').textContent = video.paused ? '▶' : 'Ⅱ'
+  $('mute').classList.toggle('muted', video.muted)
+  $('rate').textContent = rates[rateIndex] + '×'
 }
-function select(clip) {
+
+function select(clip, { rebuild = false } = {}) {
+  flushEdit()
   finishDrag(false)
   video.pause()
   $('more').open = false
   selected = clip
   for (const folder of clip?.folders || []) collapsed.delete(folder.path)
   generation++
-  $('empty').hidden = !!clip; $('editor').hidden = !clip
+  $('empty').hidden = !!clip
+  $('editor').hidden = !clip
   $('viewerMessage').hidden = true
   if (clip) {
     showMetadata(clip, generation)
-    $('name').textContent = clip.name; $('filePath').textContent = clip.path
+    $('name').textContent = clip.name
+    $('filePath').textContent = clip.path
+    $('clipNote').value = clip.note || ''
     video.src = 'clip://' + (compatible.has(clip.id) ? 'proxy/' : 'source/') + clip.id + '?v=' + generation
-  } else { video.removeAttribute('src') }
+    video.playbackRate = rates[rateIndex]
+  } else {
+    video.removeAttribute('src')
+    $('clipNote').value = ''
+  }
   video.load()
   renderSegments()
-  list(); controls()
+  if (rebuild) renderList()
+  else syncSidebarState()
+  controls()
 }
 
-function edit(values) {
-  if (!selected) return
-  const clip = selected
-  Object.assign(clip, values)
-  const snapshot = { start:clip.start, end:clip.end, cuts:clip.cuts }
-  renderSegments()
+// Debounced latest-wins persistence
+function commitPending(entry) {
+  if (!entry) return
+  const { id, snapshot } = entry
   pendingWrite = pendingWrite.then(async () => {
     try {
-      await api.edit(clip.id, snapshot)
+      await api.edit(id, snapshot)
       writeError = undefined
     } catch (error) {
       writeError = error
       fail(error)
     }
   })
+}
+
+function flushEdit() {
+  if (!pendingEdit) return
+  clearTimeout(editTimer)
+  const entry = pendingEdit
+  pendingEdit = null
+  commitPending(entry)
+}
+window.addEventListener('beforeunload', flushEdit)
+
+function edit(values, { immediate = true, recordUndo = true } = {}) {
+  if (!selected) return
+  const clip = selected
+  if (recordUndo && ('start' in values || 'end' in values || 'cuts' in values)) pushUndo(clip)
+  Object.assign(clip, values)
+  const snapshot = { start: clip.start, end: clip.end, cuts: clip.cuts, note: clip.note }
+  renderSegments()
   controls()
+  if (immediate) {
+    if (pendingEdit && pendingEdit.id !== clip.id) flushEdit()
+    clearTimeout(editTimer)
+    pendingEdit = null
+    commitPending({ id: clip.id, snapshot })
+  } else {
+    if (pendingEdit && pendingEdit.id !== clip.id) flushEdit()
+    pendingEdit = { id: clip.id, snapshot }
+    clearTimeout(editTimer)
+    editTimer = setTimeout(flushEdit, 180)
+  }
 }
 
 async function task(fn, cancellable = false) {
   if (busy) return
+  flushEdit()
   finishDrag(false)
-  busy = true; $('cancel').hidden = !cancellable
+  busy = true
+  $('cancel').hidden = !cancellable
   renderSegments()
-  list(); controls()
+  syncSidebarState()
+  controls()
   try {
     await pendingWrite
     if (writeError) throw writeError
     await fn()
   } catch (error) { fail(error) }
-  finally { busy = false; renderSegments(); $('cancel').hidden = true; updateFeedbackLifetime(); list(); controls() }
+  finally {
+    busy = false
+    renderSegments()
+    $('cancel').hidden = true
+    updateFeedbackLifetime()
+    syncSidebarState()
+    controls()
+  }
 }
+
+function applyImportResult(result) {
+  if (!result) { status('已取消导入'); return }
+  clips = result.clips
+  $('search').value = ''
+  select(clips.find(c => c.id === (result.first || selected?.id)) || clips[0], { rebuild: true })
+  status('已导入 ' + result.added + ' 条，重复 ' + result.duplicate + ' 条' + (result.skipped ? '，无法读取 ' + result.skipped + ' 项' : ''))
+}
+
 function pick(kind) {
   task(async () => {
     status('正在导入…')
-    const result = await api.import(kind)
-    if (!result) { status('已取消导入'); return }
-    clips = result.clips
-    $('search').value = ''
-    select(clips.find(c => c.id === (result.first || selected?.id)) || clips[0])
-    status('已导入 ' + result.added + ' 条，重复 ' + result.duplicate + ' 条' + (result.skipped ? '，无法读取 ' + result.skipped + ' 项' : ''))
+    applyImportResult(await api.import(kind))
   })
 }
-$('search').oninput = () => { searchCollapsed.clear(); list() }
+
+// Drag & drop import
+let dragDepth = 0
+window.addEventListener('dragenter', event => {
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  event.preventDefault()
+  dragDepth++
+  if (!busy) $('dropOverlay').hidden = false
+})
+window.addEventListener('dragover', event => {
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'copy'
+})
+window.addEventListener('dragleave', event => {
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) $('dropOverlay').hidden = true
+})
+window.addEventListener('drop', event => {
+  dragDepth = 0
+  $('dropOverlay').hidden = true
+  if (!event.dataTransfer?.files?.length) return
+  event.preventDefault()
+  const paths = [...event.dataTransfer.files].map(file => api.getPathForFile(file)).filter(Boolean)
+  if (!paths.length) return
+  task(async () => {
+    status('正在导入…')
+    applyImportResult(await api.importPaths(paths))
+  })
+})
+
+$('search').oninput = () => { searchCollapsed.clear(); renderList() }
 $('importFiles').onclick = $('firstImport').onclick = () => pick('files')
 $('importFolder').onclick = () => pick('folder')
+$('clipNote').oninput = () => {
+  if (!selected) return
+  edit({ note: $('clipNote').value }, { immediate: false, recordUndo: false })
+  syncActiveNote(selected)
+}
+$('clipNote').onblur = flushEdit
 $('seek').oninput = () => {
-  if (segmentIndex() >= 0) video.pause()
+  if (hasSelection()) video.pause()
   video.currentTime = Number($('seek').value)
+}
+$('mute').onclick = () => {
+  video.muted = !video.muted
+  controls()
+}
+$('rate').onclick = () => {
+  rateIndex = (rateIndex + 1) % rates.length
+  video.playbackRate = rates[rateIndex]
+  controls()
+}
+$('resetRange').onclick = () => {
+  if (!selected || !duration()) return
+  edit({ start: 0, end: null })
 }
 $('split').onclick = () => {
   video.pause()
   const time = video.currentTime
   const cuts = [...(selected.cuts || []), time].sort((a, b) => a - b)
-  edit({ cuts, start:time, end:cuts[cuts.indexOf(time) + 1] ?? null })
+  edit({ cuts, start: time, end: cuts[cuts.indexOf(time) + 1] ?? null })
 }
 $('capture').onclick = () => {
   video.pause()
@@ -500,14 +654,17 @@ $('capture').onclick = () => {
 }
 $('play').onclick = () => {
   if (!video.paused) { video.pause(); return }
-  if (segmentIndex() >= 0 && (video.currentTime < selected.start || video.currentTime >= outPoint())) video.currentTime = selected.start
+  if (hasSelection() && (video.currentTime < selected.start || video.currentTime >= outPoint() - 0.001)) {
+    video.currentTime = selected.start
+  }
+  video.playbackRate = rates[rateIndex]
   video.play().catch(fail)
 }
 video.ontimeupdate = controls
 let playbackFrame
 function stopAtSegmentEnd() {
   if (video.paused) return
-  if (segmentIndex() >= 0 && video.currentTime >= outPoint()) {
+  if (hasSelection() && video.currentTime >= outPoint()) {
     video.pause()
     video.currentTime = outPoint()
   } else playbackFrame = requestAnimationFrame(stopAtSegmentEnd)
@@ -518,8 +675,9 @@ video.onseeking = video.onseeked = video.onloadeddata = controls
 video.ondurationchange = controls
 video.onloadedmetadata = () => {
   if (selected && duration()) {
-    if (selected.start >= duration() || (selected.end !== null && selected.end > duration() + 0.001)) edit({ start:0, end:null })
-    if (selected.cuts?.some(cut => cut >= duration())) edit({ cuts:selected.cuts.filter(cut => cut < duration()) })
+    video.playbackRate = rates[rateIndex]
+    if (selected.start >= duration() || (selected.end !== null && selected.end > duration() + 0.001)) edit({ start: 0, end: null }, { recordUndo: false })
+    if (selected.cuts?.some(cut => cut >= duration())) edit({ cuts: selected.cuts.filter(cut => cut < duration()) }, { recordUndo: false })
     renderSegments()
     video.currentTime = selected.start
     $('viewerMessage').hidden = true
@@ -535,8 +693,12 @@ video.onerror = () => {
 $('makeProxy').onclick = () => task(async () => {
   const clip = selected
   status('正在生成兼容预览…')
-  await api.proxy(clip.id); compatible.add(clip.id); select(clip); status('兼容预览已就绪')
+  await api.proxy(clip.id)
+  compatible.add(clip.id)
+  select(clip)
+  status('兼容预览已就绪')
 }, true)
+
 document.addEventListener('click', event => {
   if (!$('more').contains(event.target)) $('more').open = false
 })
@@ -558,44 +720,100 @@ $('remove').onclick = () => {
     const remaining = await api.remove(id)
     if (!remaining) return
     clips = remaining
-    compatible.delete(id); thumbs.delete(id); attempted.delete(id)
-    select(clips[0])
+    compatible.delete(id)
+    undoStacks.delete(id)
+    thumbs.invalidate(id)
+    select(clips[0], { rebuild: true })
     status('已移出素材库，磁盘文件保留')
   })
 }
+
 function output(mode) {
   if (!selected || !duration()) return
+  flushEdit()
   video.pause()
   const dialog = $('noteDialog')
   $('noteTitle').textContent = mode === 'overwrite' ? '覆盖原片' : '导出为新文件'
   $('note').value = selected.note || ''
+  const canFastCopy = /\.(mp4|m4v|mov)$/i.test(selected.name || '')
+  $('fastCopyRow').hidden = !canFastCopy
+  $('fastCopy').checked = false
   dialog.returnValue = ''
   dialog.onclose = () => {
-    if (dialog.returnValue === 'continue') saveVideo(mode, $('note').value)
+    if (dialog.returnValue === 'continue') saveVideo(mode, $('note').value, { fastCopy: canFastCopy && $('fastCopy').checked })
   }
   dialog.showModal()
 }
-function saveVideo(mode, note) {
-  const id = selected.id, range = { start:selected.start, end:outPoint() }
+function saveVideo(mode, note, options) {
+  const id = selected.id, range = { start: selected.start, end: outPoint() }
   task(async () => {
     status('等待导出选择…')
-    const result = await api.export(id, range, mode, note)
+    const result = await api.export(id, range, mode, note, options)
     if (!result) { status('已取消导出'); return }
-    clips = result.clips; compatible.delete(result.id); thumbs.delete(result.id); attempted.delete(result.id); $('search').value = ''
-    select(clips.find(c => c.id === result.id)); status('已保存到 ' + result.file)
+    clips = result.clips
+    compatible.delete(result.id)
+    undoStacks.delete(result.id)
+    thumbs.invalidate(result.id)
+    $('search').value = ''
+    select(clips.find(c => c.id === result.id), { rebuild: true })
+    status('已保存到 ' + result.file)
   }, true)
 }
 $('overwrite').onclick = () => output('overwrite')
 $('newFile').onclick = () => output('new')
 $('cancel').onclick = () => api.cancel().catch(fail)
 api.onProgress(({ label, percent }) => status(label + ' · ' + percent + '%'))
+
+// Keyboard shortcuts
 document.addEventListener('keydown', event => {
   if (trimDrag) {
     if (event.key === 'Escape') finishDrag(false)
     return
   }
-  if ($('noteDialog').open || busy || !selected || !duration() || event.metaKey || event.ctrlKey || event.altKey ||
-    event.target.closest('aside,textarea,input,[contenteditable]')) return
-  if (event.code === 'Space') { event.preventDefault(); $('play').click() }
+  if ($('noteDialog').open || busy || !selected || !duration() ||
+      event.target.closest('aside,textarea,input,[contenteditable]')) return
+
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+    event.preventDefault()
+    undoEdit()
+    return
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+
+  if (event.code === 'Space') {
+    event.preventDefault()
+    $('play').click()
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault()
+    const step = event.shiftKey ? 1 / 30 : 0.5
+    video.pause()
+    video.currentTime = clamp(video.currentTime + (event.key === 'ArrowLeft' ? -step : step), 0, duration())
+    controls()
+  } else if (event.key.toLowerCase() === 'i') {
+    event.preventDefault()
+    const t = clamp(video.currentTime, 0, Math.max(0, outPoint() - 0.001))
+    if (t < outPoint()) edit({ start: t })
+  } else if (event.key.toLowerCase() === 'o') {
+    event.preventDefault()
+    const t = clamp(video.currentTime, selected.start + 0.001, duration())
+    if (t > selected.start) edit({ end: t >= duration() - 0.0005 ? null : t })
+  } else if (event.key.toLowerCase() === 's') {
+    if (!$('split').disabled) {
+      event.preventDefault()
+      $('split').click()
+    }
+  } else if (event.key.toLowerCase() === 'm') {
+    event.preventDefault()
+    $('mute').click()
+  } else if (event.key === '[' || event.key === ']') {
+    event.preventDefault()
+    const ordered = [0.5, 1, 1.5, 2]
+    const idx = ordered.indexOf(rates[rateIndex])
+    const nextRate = ordered[clamp(idx + (event.key === '[' ? -1 : 1), 0, ordered.length - 1)]
+    rateIndex = rates.indexOf(nextRate)
+    video.playbackRate = nextRate
+    controls()
+  }
 })
-api.list().then(items => { clips = items; select(items[0]) }).catch(fail)
+
+api.list().then(items => { clips = items; select(items[0], { rebuild: true }) }).catch(fail)

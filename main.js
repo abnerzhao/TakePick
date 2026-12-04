@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, protocol, shell, Menu, nativeImage } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, protocol, shell, Menu, nativeImage, screen } = require('electron')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
@@ -18,7 +18,7 @@ const proxies = new Map()
 async function stream(request) {
   const url = new URL(request.url)
   const id = url.pathname.slice(1)
-  const file = url.hostname === 'proxy' ? proxies.get(id) : library.clips.find(c => c.id === id)?.path
+  const file = url.hostname === 'proxy' ? proxies.get(id) : library.findPath(id)
   if (!file) return new Response(null, { status: 404 })
   try {
     const { size } = await fsp.stat(file)
@@ -36,17 +36,53 @@ async function stream(request) {
       headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + size
     }
     headers['Content-Length'] = String(end - start + 1)
-    const body = request.method === 'HEAD' || !size ? null : Readable.toWeb(fs.createReadStream(file, { start, end }))
+    let body = null
+    if (request.method !== 'HEAD' && size) {
+      const fileStream = fs.createReadStream(file, { start, end })
+      request.signal?.addEventListener('abort', () => fileStream.destroy(), { once: true })
+      body = Readable.toWeb(fileStream)
+    }
     return new Response(body, { status: range ? 206 : 200, headers })
   } catch { return new Response(null, { status: 404 }) }
 }
 
+function loadWindowState() {
+  const fallback = { width: 1240, height: 810 }
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'window-state.json'), 'utf8'))
+    const width = Number.isFinite(raw.width) ? Math.max(880, Math.round(raw.width)) : fallback.width
+    const height = Number.isFinite(raw.height) ? Math.max(650, Math.round(raw.height)) : fallback.height
+    if (Number.isFinite(raw.x) && Number.isFinite(raw.y)) {
+      const rect = { x: Math.round(raw.x), y: Math.round(raw.y), width, height }
+      const area = screen.getDisplayMatching(rect).workArea
+      if (rect.x + 120 <= area.x + area.width && rect.x + rect.width - 120 >= area.x &&
+          rect.y + 80 <= area.y + area.height && rect.y + rect.height - 80 >= area.y) {
+        return rect
+      }
+    }
+    return { width, height }
+  } catch { return fallback }
+}
+
 function openWindow() {
-  win = new BrowserWindow({ width: 1240, height: 810, minWidth: 880, minHeight: 650,
+  const bounds = loadWindowState()
+  win = new BrowserWindow({ ...bounds, minWidth: 880, minHeight: 650,
     backgroundColor: '#ffffff', title: app.name,
     ...(process.platform === 'darwin' ? { titleBarStyle:'hiddenInset', trafficLightPosition:{ x:20, y:19 } } : {}), webPreferences: {
       preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false
     } })
+  let saveTimer
+  function scheduleSaveBounds() {
+    if (!win || win.isDestroyed() || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      if (!win || win.isDestroyed() || win.isFullScreen()) return
+      const next = win.getBounds()
+      fsp.writeFile(path.join(app.getPath('userData'), 'window-state.json'), JSON.stringify(next)).catch(() => {})
+    }, 300)
+  }
+  win.on('resize', scheduleSaveBounds)
+  win.on('move', scheduleSaveBounds)
   function syncFullscreen() {
     win.webContents.send('window-fullscreen', win.isFullScreen())
   }
@@ -92,6 +128,13 @@ function bind() {
     })
     if (pick.canceled) return null
     const { files, skipped, roots } = await discover(pick.filePaths)
+    const fresh = library.add(files, '', roots)
+    return { clips:library.rows(), first:fresh[0]?.id, added:fresh.length, duplicate:files.length - fresh.length, skipped }
+  })
+  handle('importPaths', async paths => {
+    if (!Array.isArray(paths) || !paths.every(p => typeof p === 'string' && p.length > 0))
+      throw new Error('无效的导入路径')
+    const { files, skipped, roots } = await discover(paths)
     const fresh = library.add(files, '', roots)
     return { clips:library.rows(), first:fresh[0]?.id, added:fresh.length, duplicate:files.length - fresh.length, skipped }
   })
@@ -148,16 +191,20 @@ function bind() {
     } finally { await fsp.rm(temp, { force:true }) }
     return target
   })
-  handle('export', (id, range, mode, draftNote) => runJob(async signal => {
+  handle('export', (id, range, mode, draftNote, options = {}) => runJob(async signal => {
     const clip = library.get(id)
     const note = typeof draftNote === 'string' ? draftNote.trim().slice(0, 4000) : clip.note
     const overwrite = mode === 'overwrite'
+    const fastCopy = Boolean(options?.fastCopy)
     if (!overwrite && mode !== 'new') throw new Error('未知导出模式')
     let target
     if (overwrite) {
       if (!writable.has(extension(clip.path))) throw new Error('该格式请另存为 MP4')
+      const detail = fastCopy
+        ? '将用所选区间快速无损切分（按关键帧对齐）替换原片。覆盖后其余片段和切点将被移除。此操作无法撤销。'
+        : '将用所选区间替换原片。覆盖后其余片段和切点将被移除。仅导出主视频和第一条音轨（H.264 8-bit / AAC），其他轨道和原始编码信息可能丢失。此操作无法撤销。'
       const answer = await dialog.showMessageBox(win, { type:'warning', message:'覆盖「' + clip.name + '」？',
-        detail:'将用所选区间替换原片。覆盖后其余片段和切点将被移除。仅导出主视频和第一条音轨（H.264 8-bit / AAC），其他轨道和原始编码信息可能丢失。此操作无法撤销。',
+        detail,
         buttons:['取消','覆盖原片'], defaultId:0, cancelId:0 })
       if (answer.response !== 1) return null
       target = clip.path
@@ -174,7 +221,7 @@ function bind() {
       target = result.filePath
     }
     tick('正在导出', 0)
-    await exportCut({ source:clip.path, target, ...range, overwrite, signal,
+    await exportCut({ source:clip.path, target, ...range, overwrite, fastCopy, signal,
       onProgress: seconds => tick('正在导出', Math.min(99, Math.round(seconds * 100 / (range.end - range.start)))) })
     try {
       const outputPath = await fsp.realpath(target)
@@ -188,7 +235,7 @@ function bind() {
 
 // Keep the profile independent of the localized display name.
 if (!app.commandLine.hasSwitch('user-data-dir')) {
-  const profile = path.join(app.getPath('appData'), 'ClipKeeper')
+  const profile = path.join(app.getPath('appData'), 'TakePick')
   app.setPath('userData', profile)
   app.setPath('sessionData', profile)
 }
@@ -202,7 +249,7 @@ else {
       app.dock.setIcon(nativeImage.createFromBuffer(icon))
     }
     library = new Library(app.getPath('userData'))
-    cacheDir = await fsp.mkdtemp(path.join(app.getPath('temp'), 'clipkeeper-preview-'))
+    cacheDir = await fsp.mkdtemp(path.join(app.getPath('temp'), 'takepick-preview-'))
     protocol.handle('clip', stream)
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role:'appMenu' }] : []),

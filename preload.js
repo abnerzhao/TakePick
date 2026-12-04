@@ -1,8 +1,17 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 const api = {}
-for (const name of ['list','metadata','import','edit','remove','reveal','cancel','proxy','capture','export']) {
+for (const name of ['list','metadata','import','importPaths','edit','remove','reveal','cancel','proxy','capture','export']) {
   api[name] = (...args) => ipcRenderer.invoke(name, ...args)
 }
-api.onFullscreen = fn => { ipcRenderer.on('window-fullscreen', (_event, active) => fn(active)) }
-api.onProgress = fn => ipcRenderer.on('progress', (_event, data) => fn(data))
-contextBridge.exposeInMainWorld('clipkeeper', api)
+api.getPathForFile = file => webUtils.getPathForFile(file)
+api.onFullscreen = fn => {
+  const listener = (_event, active) => fn(active)
+  ipcRenderer.on('window-fullscreen', listener)
+  return () => ipcRenderer.removeListener('window-fullscreen', listener)
+}
+api.onProgress = fn => {
+  const listener = (_event, data) => fn(data)
+  ipcRenderer.on('progress', listener)
+  return () => ipcRenderer.removeListener('progress', listener)
+}
+contextBridge.exposeInMainWorld('takepick', api)

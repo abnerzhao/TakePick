@@ -3,12 +3,18 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src clip:; img-src 'self' data:; object-src 'none'; frame-src 'none'">
-<title>拾光</title><link rel="stylesheet" href="style.css">
+<title>拾片</title><link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="workspace">
 <aside id="library">
-  <div class="side-title"><h2>素材库</h2><span id="total" class="count">0</span></div>
+  <div class="side-title">
+    <h2>素材库</h2>
+    <span id="total" class="count">0</span>
+    <button id="themeToggle" class="icon-btn" aria-label="切换主题" title="主题：跟随系统">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+    </button>
+  </div>
   <div class="imports"><button id="importFiles" class="filled">＋ 导入视频</button><button id="importFolder">导入文件夹</button></div>
   <input id="search" type="search" placeholder="搜索文件夹、文件名或备注" aria-label="搜索素材">
   <div id="items" class="items" aria-label="素材列表"></div>
@@ -17,28 +23,42 @@
 <div class="detail-pane">
 <main>
   <section id="empty" class="empty">
-    <img class="film" src="assets/clipkeeper.svg" alt="">
+    <img class="film" src="assets/takepick.svg" alt="">
     <h1>留下瞬间美好</h1>
-    <p>翻翻拍过的镜头，剪下喜欢的那一段，留给下一个故事。</p>
+    <p>翻翻拍过的镜头，剪下喜欢的那一段，留给下一个故事。也可以直接把视频或文件夹拖进窗口。</p>
     <button id="firstImport" class="filled">选择素材文件</button>
   </section>
   <section id="editor" hidden>
-    <div class="clip-title"><div class="clip-heading"><h1 id="name"></h1><p id="filePath"></p><div id="metadata" role="group" aria-label="视频规格"></div></div><details id="more" class="more"><summary aria-label="更多素材操作" title="更多素材操作">···</summary><div class="more-menu"><button id="reveal">显示文件</button><button id="remove">移出素材库</button></div></details></div>
+    <div class="clip-title">
+      <div class="clip-heading">
+        <h1 id="name"></h1>
+        <p id="filePath"></p>
+        <div id="metadata" role="group" aria-label="视频规格"></div>
+        <div class="inline-note"><input id="clipNote" type="text" maxlength="4000" placeholder="添加备注…" aria-label="素材备注"></div>
+      </div>
+      <details id="more" class="more"><summary aria-label="更多素材操作" title="更多素材操作">···</summary><div class="more-menu"><button id="reveal">显示文件</button><button id="remove">移出素材库</button></div></details>
+    </div>
     <div class="viewer"><video id="video" crossorigin="anonymous" preload="auto" playsinline></video>
       <div class="viewer-message" id="viewerMessage" hidden><span id="mediaError"></span><button id="makeProxy">生成兼容预览</button></div>
     </div>
     <div class="ruler" id="ruler"><div id="timeline">
       <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="播放位置">
       <div id="trimTrack" title="拖出选段，拖动两端调整。按住 Shift 可在已有选区内重新框选。">
+        <div id="cutMarkers" aria-hidden="true"></div>
         <div id="trimBand"><i class="trim-edge left" data-edge="start" title="拖动入点"></i><i class="trim-edge right" data-edge="end" title="拖动出点"></i></div>
+        <div id="playhead" aria-hidden="true" hidden></div>
       </div>
     </div>
     </div>
     <div class="transport">
       <button id="play" aria-label="播放或暂停" title="播放 / 暂停（空格）">▶</button>
       <div class="timecode"><span id="position">00:00.000</span><span aria-hidden="true">/</span><span id="duration">00:00.000</span></div>
+      <button id="mute" class="tool-btn" aria-label="静音或取消静音" title="静音（M）">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h4l5-4v13l-5-4H4z"/><path class="sound-wave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>
+      </button>
+      <button id="rate" class="rate-btn" aria-label="播放倍速" title="切换播放倍速（[ / ]）">1×</button>
       <div class="edit-tools">
-        <button id="split" aria-label="在此切分" title="在此切分">
+        <button id="split" aria-label="在此切分" title="在此切分（S）">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8.2 8.2 12 12M8.2 15.8 20.2 3.8"/></svg>
         </button>
         <button id="capture" aria-label="保存截图" title="保存截图">
@@ -47,7 +67,11 @@
       </div>
     </div>
     <div id="segments" role="group" aria-label="选择片段" hidden></div>
-    <div class="exportbar"><span id="rangeLabel" hidden></span><button id="overwrite">覆盖原片</button><button id="newFile" class="filled">导出为新文件</button></div>
+    <div class="exportbar">
+      <div class="range-info"><span id="rangeLabel" hidden></span><button id="resetRange" class="link-btn" hidden>重置选区</button></div>
+      <button id="overwrite">覆盖原片</button>
+      <button id="newFile" class="filled">导出为新文件</button>
+    </div>
   </section>
 </main>
 <div id="feedback" class="feedback" hidden>
@@ -57,13 +81,15 @@
 </div>
 </div>
 </div>
+<div id="dropOverlay" class="drop-overlay" hidden><div>松开即可导入视频或文件夹</div></div>
 <dialog id="noteDialog" aria-labelledby="noteTitle">
   <form method="dialog" class="notebox">
     <h2 id="noteTitle"></h2>
     <label for="note">素材备注（选填）</label>
     <textarea id="note" rows="3" maxlength="4000" placeholder="记录镜头内容或用途" autofocus></textarea>
+    <label class="option-row" id="fastCopyRow"><input id="fastCopy" type="checkbox"><span>快速无损切分（不重编码，按关键帧对齐）</span></label>
     <div class="exportbar"><button value="cancel">取消</button><button value="continue" class="filled">继续</button></div>
   </form>
 </dialog>
-<script src="renderer.js"></script>
+<script type="module" src="renderer.js"></script>
 </body></html>

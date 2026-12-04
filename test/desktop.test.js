@@ -7,7 +7,7 @@ const { execFileSync } = require('node:child_process')
 const { _electron } = require('playwright-core')
 
 test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆盖', { timeout:90000 }, async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'clipkeeper-ui-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'takepick-ui-'))
   let desktop
   try {
     const root = path.join(dir, '旅行')
@@ -15,9 +15,9 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     const output = path.join(path.dirname(file), 'A_日落.mp4')
     for (const clip of [file, second]) await fs.mkdir(path.dirname(clip), { recursive:true })
     execFileSync(require('@ffmpeg-installer/ffmpeg').path, ['-loglevel','error','-f','lavfi','-i','testsrc2=size=256x144:rate=25',
-      '-f','lavfi','-i','sine','-t','4','-c:v','libx264','-c:a','aac','-metadata','com.apple.quicktime.model=ClipKeeper Test Camera','-movflags','use_metadata_tags',file])
+      '-f','lavfi','-i','sine','-t','4','-c:v','libx264','-c:a','aac','-metadata','com.apple.quicktime.model=TakePick Test Camera','-movflags','use_metadata_tags',file])
     await fs.copyFile(file, second)
-    const packaged = process.env.CLIPKEEPER_TEST_EXECUTABLE
+    const packaged = process.env.TAKEPICK_TEST_EXECUTABLE
     const options = { executablePath:packaged || require('electron'), args:[...(packaged ? [] : [path.resolve(__dirname,'..')]),
       '--user-data-dir=' + path.join(dir,'profile')] }
     desktop = await _electron.launch(options)
@@ -27,7 +27,7 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
       dialog.showSaveDialog = async () => ({ canceled:false, filePath:output })
       dialog.showMessageBox = async () => ({ response:1 })
     }, { file, second, output, root })
-    if (process.env.CLIPKEEPER_SCREENSHOT_DIR) await page.screenshot({ path:path.join(process.env.CLIPKEEPER_SCREENSHOT_DIR,'library.png') })
+    if (process.env.TAKEPICK_SCREENSHOT_DIR) await page.screenshot({ path:path.join(process.env.TAKEPICK_SCREENSHOT_DIR,'library.png') })
     await page.locator('#firstImport').click()
     await page.waitForFunction(() => document.querySelectorAll('.item').length === 2 && document.querySelector('video').duration > 3)
     if (process.platform === 'darwin') {
@@ -40,7 +40,7 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
       const fullTop = await titleTop()
       assert.ok(normalTop - fullTop >= 25)
       assert.ok(Math.abs(fullTop - await page.locator('#name').evaluate(el => el.getBoundingClientRect().top)) <= 1)
-      if (process.env.CLIPKEEPER_SCREENSHOT_DIR) await page.screenshot({ path:path.join(process.env.CLIPKEEPER_SCREENSHOT_DIR,'fullscreen.png') })
+      if (process.env.TAKEPICK_SCREENSHOT_DIR) await page.screenshot({ path:path.join(process.env.TAKEPICK_SCREENSHOT_DIR,'fullscreen.png') })
       await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(false))
       await page.waitForSelector('html:not(.window-fullscreen)')
       assert.equal(await titleTop(), normalTop)
@@ -53,7 +53,7 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     assert.ok(Math.abs(await page.locator('#library').evaluate(el => el.offsetWidth) - divider.x - 64) < 2)
     await page.locator('#divider').dblclick()
     await page.locator('#metadata').getByText('256 × 144').waitFor()
-    assert.match(await page.locator('#metadata').textContent(), /ClipKeeper Test Camera/)
+    assert.match(await page.locator('#metadata').textContent(), /TakePick Test Camera/)
     await page.locator('#importFolder').click()
     const trip = page.locator('summary').filter({ hasText:'旅行' })
     await trip.waitFor()
@@ -105,7 +105,7 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     await page.keyboard.press('Escape')
     assert.ok(await page.locator('#note').isHidden())
     await page.waitForSelector('.format img', { timeout:10000 })
-    if (process.env.CLIPKEEPER_SCREENSHOT_DIR) await page.screenshot({ path:path.join(process.env.CLIPKEEPER_SCREENSHOT_DIR,'editor.png') })
+    if (process.env.TAKEPICK_SCREENSHOT_DIR) await page.screenshot({ path:path.join(process.env.TAKEPICK_SCREENSHOT_DIR,'editor.png') })
     await page.locator('#newFile').click()
     assert.equal(await page.locator('#note').inputValue(), '')
     await page.locator('#note').fill('日落')
@@ -166,18 +166,18 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     const session = await page.context().newCDPSession(page)
     await session.send('Input.synthesizePinchGesture', { x:selectedChip.x + 8, y:selectedChip.y + 8,
       scaleFactor:2, gestureSourceType:'mouse' })
-    await page.waitForFunction(async () => (await window.clipkeeper.list()).some(clip =>
+    await page.waitForFunction(async () => (await window.takepick.list()).some(clip =>
       clip.name === 'B.mp4' && clip.start < 1 && (clip.end ?? 4) > 2.5))
     assert.ok(await page.locator('#ruler').evaluate(el => el.scrollWidth === el.clientWidth))
     assert.equal(await segments.count(), 3)
     await session.send('Input.synthesizePinchGesture', { x:selectedChip.x + 8, y:selectedChip.y + 8,
       scaleFactor:0.5, gestureSourceType:'mouse' })
-    await page.waitForFunction(async () => (await window.clipkeeper.list()).some(clip =>
+    await page.waitForFunction(async () => (await window.takepick.list()).some(clip =>
       clip.name === 'B.mp4' && (clip.end ?? 4) - clip.start < 2))
     await segments.nth(1).click()
     await session.detach()
 
-    await page.waitForFunction(async () => (await window.clipkeeper.list()).some(clip => clip.name === 'B.mp4' && clip.start === 1 && clip.end === 2.5))
+    await page.waitForFunction(async () => (await window.takepick.list()).some(clip => clip.name === 'B.mp4' && clip.start === 1 && clip.end === 2.5))
     await desktop.close()
     desktop = await _electron.launch(options)
     page = await desktop.firstWindow()
@@ -200,7 +200,7 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     await page.locator('#capture').click()
     await page.waitForFunction(p => document.querySelector('#status').textContent.endsWith(p), png)
     assert.deepEqual(await fs.readFile(png), Buffer.from(expected, 'base64'))
-    for (const selector of ['.empty h1', '.side-title h2', '#overwrite', '.notebox label', '#note', '.timecode']) {
+    for (const selector of ['.empty h1', '.side-title h2', '#overwrite', '.notebox label[for="note"]', '#note', '.timecode']) {
       assert.match(await page.locator(selector).evaluate(el => getComputedStyle(el).fontFamily), /^system-ui/)
     }
     const original = await fs.readFile(second)
@@ -213,18 +213,19 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     await page.locator('.item').filter({ hasText:'B.mp4' }).click()
     const undoSplit = page.locator('.selected-segment').getByRole('button', { name:/取消切分/ })
     await page.getByRole('button', { name:'片段 2', pressed:true }).waitFor()
+    assert.equal(await page.locator('#cutMarkers .cut-line').count(), 2)
     assert.ok(await undoSplit.locator('svg[aria-hidden=true]').isVisible())
     assert.equal(await undoSplit.getAttribute('title'), '取消切分，与前一段合并')
     await undoSplit.click()
     await page.getByRole('button', { name:'片段 1', pressed:true }).waitFor()
     await page.waitForFunction(async () => {
-      const clip = (await window.clipkeeper.list()).find(c => c.name === 'B.mp4')
+      const clip = (await window.takepick.list()).find(c => c.name === 'B.mp4')
       return clip.cuts.length === 1 && clip.cuts[0] === 2.5 && clip.start === 0 && clip.end === 2.5
     })
     assert.equal(await undoSplit.getAttribute('title'), '取消切分，与后一段合并')
     await undoSplit.click()
     await page.waitForFunction(async () => {
-      const clip = (await window.clipkeeper.list()).find(c => c.name === 'B.mp4')
+      const clip = (await window.takepick.list()).find(c => c.name === 'B.mp4')
       return clip.cuts.length === 0 && clip.start === 0 && clip.end === null
     })
     assert.equal(await page.locator('#segments').isHidden(), true)
@@ -251,6 +252,25 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     await page.waitForFunction(() => document.querySelector('#total').textContent === '3')
     assert.deepEqual(await fs.readFile(second), original)
     assert.equal(await page.locator('.item').filter({ hasText:'B.mp4' }).count(), 0)
+
+    // Verify new shortcuts (I/O + undo), rate toggle, resetRange, inline note, and theme toggle.
+    await page.locator('.item').filter({ hasText:'第二段.mp4' }).click()
+    await page.waitForFunction(() => document.querySelector('video').duration > 1)
+    await page.locator('#rate').click()
+    assert.equal(await page.locator('#rate').textContent(), '1.5×')
+    await page.locator('#clipNote').fill('内联备注')
+    await page.locator('#clipNote').blur()
+    assert.equal(await page.locator('.item.active small').textContent(), '内联备注')
+    await seekTo(0.4)
+    await page.locator('main').click({ position:{ x:10, y:10 } })
+    await page.keyboard.press('i')
+    await page.waitForSelector('#resetRange:visible')
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
+    await page.waitForSelector('#resetRange', { state:'hidden' })
+    await page.locator('#themeToggle').click()
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
+    await page.locator('#themeToggle').click()
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   } finally {
     if (desktop) await desktop.close().catch(() => {})
     await fs.rm(dir, { recursive:true, force:true })

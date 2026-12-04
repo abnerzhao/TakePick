@@ -75,11 +75,14 @@ async function metadata(file) {
   const { stderr } = await inspectFile(encoder, ['-nostdin', '-hide_banner', ...inputArgs(file),
     '-f', 'ffmetadata', '-'], { timeout:8000, maxBuffer:1024 * 1024 }).catch(() => ({ stderr:'' }))
   const header = stderr.split(/^Output #/m)[0]
+  const dur = header.match(/Duration:\s*(\d+):(\d+):([\d.]+)/)
+  if (dur) info.duration = Number(dur[1]) * 3600 + Number(dur[2]) * 60 + Number(dur[3])
   const stream = header.split(/\r?\n/).find(line => /^\s*Stream #.*Video:/.test(line) && !line.includes('(attached pic)')) || ''
   const resolution = stream.match(/,\s*(\d{1,5})x(\d{1,5})\b/)
   if (resolution) info.resolution = resolution[1] + ' × ' + resolution[2]
   info.codec = stream.match(/Video:\s*([\w-]+)/)?.[1]?.toUpperCase()
   info.fps = stream.match(/([\d.]+) fps\b/)?.[1]
+  info.hdr = /bt2020|arib-std-b67|smpte2084|10le|p010|dolby vision/i.test(stream)
   const make = header.match(/^\s*(?:com\.apple\.quicktime\.)?make\s*:\s*(.+)$/im)?.[1]?.trim()
   const model = header.match(/^\s*(?:com\.apple\.quicktime\.)?model\s*:\s*(.+)$/im)?.[1]?.trim()
   info.device = [...new Set([make, model].filter(Boolean))].join(' ')
@@ -91,7 +94,7 @@ async function preview(source, output, signal) {
     ...codecs, '-preset', 'veryfast', '-crf', '24', '-f', 'mp4', output], signal)
 }
 
-async function exportCut({ source, target, start, end, overwrite, signal, onProgress }) {
+async function exportCut({ source, target, start, end, overwrite, fastCopy = false, signal, onProgress }) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start)
     throw new Error('请选择有效的入点和出点')
   if (!writable.has(extension(target))) throw new Error('仅支持导出 MP4、MOV 和 M4V')
@@ -102,12 +105,17 @@ async function exportCut({ source, target, start, end, overwrite, signal, onProg
   }
   const before = await fs.lstat(source, { bigint: true })
   if (!before.isFile()) throw new Error('原片已移动或替换，请重新导入')
-  const dir = await fs.mkdtemp(path.join(path.dirname(target), '.clipkeeper-'))
+  const dir = await fs.mkdtemp(path.join(path.dirname(target), '.takepick-'))
   const temp = path.join(dir, 'cut' + extension(target))
+  const muxer = extension(target) === '.mov' ? 'mov' : 'mp4'
+  const streamCopy = Boolean(fastCopy) && writable.has(extension(source)) && extension(source) === extension(target)
+  const args = streamCopy
+    ? ['-abort_on', 'empty_output', '-ss', String(start), ...inputArgs(source), '-t', String(end - start), ...tracks,
+      '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', '-f', muxer, temp]
+    : ['-abort_on', 'empty_output', '-ss', String(start), ...inputArgs(source), '-t', String(end - start), ...tracks,
+      '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', ...codecs, '-preset', 'veryfast', '-crf', '18', '-f', muxer, temp]
   try {
-    await encode(['-abort_on', 'empty_output', '-ss', String(start), ...inputArgs(source), '-t', String(end - start), ...tracks,
-      '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', ...codecs, '-preset', 'veryfast', '-crf', '18',
-      '-f', extension(target) === '.mov' ? 'mov' : 'mp4', temp], signal, onProgress)
+    await encode(args, signal, onProgress)
     const after = await fs.lstat(source, { bigint: true })
     if (before.ino !== after.ino || before.mtimeNs !== after.mtimeNs || before.size !== after.size)
       throw new Error('原片在导出时发生变化，请重新预览')
