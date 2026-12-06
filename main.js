@@ -6,7 +6,7 @@ const { Readable } = require('node:stream')
 const { pathToFileURL } = require('node:url')
 const { randomUUID } = require('node:crypto')
 const { Library } = require('./library')
-const { metadata, discover, suggestName, exportCut, preview, writable, extension, formats } = require('./media')
+const { metadata, discover, suggestName, exportCut, preview, renameFile, moveToRemovedDir, REMOVED_DIR_NAME, writable, extension, formats } = require('./media')
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'clip', privileges: {
   standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true
@@ -152,16 +152,26 @@ function bind() {
     }
     return library.update(id, valid)
   })
-  handle('remove', async id => {
-    const subject = '「' + library.get(id).name + '」'
-    const answer = await dialog.showMessageBox(win, { type:'question', message:'将' + subject + '移出素材库？',
-      detail:'磁盘上的文件会保留，素材库中的备注和切点将被移除。',
-      buttons:['取消','移出素材库'], defaultId:0, cancelId:0 })
-    if (answer.response !== 1) return null
+  handle('remove', id => runJob(async () => {
+    const clip = library.get(id)
+    const movedTo = await moveToRemovedDir(clip.path, clip.root)
+    library.remove(id)
+    proxies.delete(id)
+    return { clips: library.rows(), movedTo }
+  }))
+  handle('trash', id => runJob(async () => {
+    const clip = library.get(id)
+    await shell.trashItem(clip.path)
     library.remove(id)
     proxies.delete(id)
     return library.rows()
-  })
+  }))
+  handle('rename', (id, nextBaseName) => runJob(async () => {
+    const clip = library.get(id)
+    const renamed = await renameFile(clip.path, nextBaseName)
+    library.update(id, { path: renamed.path, name: renamed.name })
+    return { clips: library.rows(), id }
+  }))
   handle('reveal', id => shell.showItemInFolder(library.get(id).path))
   handle('cancel', () => job?.abort())
   handle('proxy', id => runJob(async signal => {
@@ -200,13 +210,6 @@ function bind() {
     let target
     if (overwrite) {
       if (!writable.has(extension(clip.path))) throw new Error('该格式请另存为 MP4')
-      const detail = fastCopy
-        ? '将用所选区间快速无损切分（按关键帧对齐）替换原片。覆盖后其余片段和切点将被移除。此操作无法撤销。'
-        : '将用所选区间替换原片。覆盖后其余片段和切点将被移除。仅导出主视频和第一条音轨（H.264 8-bit / AAC），其他轨道和原始编码信息可能丢失。此操作无法撤销。'
-      const answer = await dialog.showMessageBox(win, { type:'warning', message:'覆盖「' + clip.name + '」？',
-        detail,
-        buttons:['取消','覆盖原片'], defaultId:0, cancelId:0 })
-      if (answer.response !== 1) return null
       target = clip.path
     } else {
       const cuts = clip.cuts || []

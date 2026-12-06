@@ -1,4 +1,4 @@
-import { clamp, clock, formatSize } from './utils.js'
+import { clamp, clock, formatSize, extractNoteTags, joinTags, formatDateTime } from './utils.js'
 import { ThumbManager } from './thumbs.js'
 
 if (navigator.platform.includes('Mac')) document.documentElement.classList.add('mac')
@@ -146,12 +146,21 @@ async function showMetadata(clip, version) {
     const data = await api.metadata(clip.id)
     if (version !== generation) return
     const size = formatSize(data.size)
-    for (const [label, value] of [['分辨率', data.resolution], ['帧率', data.fps && data.fps + ' fps'],
-      ['格式', [data.format, data.codec].filter(Boolean).join(' / ')], ['文件大小', size], ['拍摄设备', data.device]]) {
+    const timeLabel = data.recordedSource === 'file' ? '文件时间' : '拍摄时间'
+    const timeText = formatDateTime(data.recordedAt)
+    const timeFull = formatDateTime(data.recordedAt, { seconds: true })
+    for (const [label, value, tip] of [
+      ['分辨率', data.resolution],
+      ['帧率', data.fps && data.fps + ' fps'],
+      ['格式', [data.format, data.codec].filter(Boolean).join(' / ')],
+      ['文件大小', size],
+      [timeLabel, timeText, timeFull],
+      ['拍摄设备', data.device]
+    ]) {
       if (!value) continue
       const item = document.createElement('span')
       item.textContent = value
-      item.title = label + '：' + value
+      item.title = label + '：' + (tip || value)
       list.append(item)
     }
     if (data.hdr) {
@@ -256,10 +265,16 @@ function clipRow(clip) {
   const name = document.createElement('strong')
   name.textContent = clip.name
   info.append(name)
-  if (clip.note?.trim()) {
-    const note = document.createElement('small')
-    note.textContent = clip.note
-    info.append(note)
+  const tags = extractNoteTags(clip.note)
+  if (tags.length) {
+    const tagRow = document.createElement('span')
+    tagRow.className = 'item-tags'
+    for (const tag of tags) {
+      const pill = document.createElement('small')
+      pill.textContent = tag
+      tagRow.append(pill)
+    }
+    info.append(tagRow)
   }
   thumbs.observe(format, clip.id)
   row.append(format, info)
@@ -271,9 +286,215 @@ function clipRow(clip) {
 const collapsed = new Set()
 const searchCollapsed = new Set()
 const folderOrder = new Intl.Collator('zh-CN', { numeric: true })
+const sortLabels = { name: '文件名', updatedAt: '编辑时间', tag: '标签名' }
+const defaultSortDir = { name: 'asc', updatedAt: 'desc', tag: 'asc' }
+let sortBy = sortLabels[localStorage.getItem('sortBy')] ? localStorage.getItem('sortBy') : 'name'
+let sortDir = ['asc', 'desc'].includes(localStorage.getItem('sortDir')) ? localStorage.getItem('sortDir') : defaultSortDir[sortBy]
+
+function closeSortPopover({ restoreFocus = false } = {}) {
+  const popover = $('sortPopover')
+  if (popover.hidden) return
+  popover.hidden = true
+  $('sortToggle').setAttribute('aria-expanded', 'false')
+  if (restoreFocus) $('sortToggle').focus()
+}
+
+function syncSortUI() {
+  const arrow = sortDir === 'asc' ? '↑' : '↓'
+  $('sortToggle').title = '排序：' + sortLabels[sortBy] + ' ' + arrow
+  $('sortToggle').classList.toggle('active', sortBy !== 'name' || sortDir !== 'asc')
+  for (const btn of $('sortPopover').querySelectorAll('[data-sort]')) {
+    const active = btn.dataset.sort === sortBy
+    btn.setAttribute('aria-checked', String(active))
+    btn.querySelector('.sort-dir').textContent = active ? arrow : ''
+  }
+}
+
+$('sortToggle').onclick = () => {
+  const popover = $('sortPopover')
+  if (popover.hidden) {
+    syncSortUI()
+    popover.hidden = false
+    $('sortToggle').setAttribute('aria-expanded', 'true')
+  } else closeSortPopover()
+}
+for (const btn of $('sortPopover').querySelectorAll('[data-sort]')) {
+  btn.onclick = () => {
+    const next = btn.dataset.sort
+    if (next === sortBy) sortDir = sortDir === 'asc' ? 'desc' : 'asc'
+    else { sortBy = next; sortDir = defaultSortDir[next] }
+    localStorage.setItem('sortBy', sortBy)
+    localStorage.setItem('sortDir', sortDir)
+    syncSortUI()
+    closeSortPopover()
+    renderList()
+  }
+}
+syncSortUI()
+
+function compareClips(a, b) {
+  const dir = sortDir === 'asc' ? 1 : -1
+  if (sortBy === 'updatedAt') {
+    const diff = (a.updatedAt || 0) - (b.updatedAt || 0)
+    return diff ? diff * dir : folderOrder.compare(a.name, b.name)
+  }
+  if (sortBy === 'tag') {
+    const ta = extractNoteTags(a.note)[0] || ''
+    const tb = extractNoteTags(b.note)[0] || ''
+    if (ta && !tb) return -1
+    if (!ta && tb) return 1
+    if (ta && tb) {
+      const cmp = folderOrder.compare(ta, tb)
+      if (cmp) return cmp * dir
+    }
+    return folderOrder.compare(a.name, b.name)
+  }
+  return folderOrder.compare(a.name, b.name) * dir
+}
+
+const UNTAGGED_FILTER = '__untagged__'
+let activeNoteFilter = ''
+let cachedNoteStats = { counts: new Map(), untagged: 0 }
+
+function closeNoteFilterPopover({ restoreFocus = false } = {}) {
+  const popover = $('noteFilterPopover')
+  if (popover.hidden) return
+  popover.hidden = true
+  $('noteFilterToggle').setAttribute('aria-expanded', 'false')
+  if (restoreFocus) $('noteFilterToggle').focus()
+}
+
+function openNoteFilterPopover() {
+  if ($('noteFilters').hidden) return
+  $('noteFilterSearch').value = ''
+  renderNoteFilterOptions()
+  $('noteFilterPopover').hidden = false
+  $('noteFilterToggle').setAttribute('aria-expanded', 'true')
+  $('noteFilterSearch').focus()
+}
+
+function noteFilterOption(label, count, value) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.role = 'option'
+  button.className = 'filter-option'
+  button.dataset.tag = value
+  button.setAttribute('aria-selected', String(activeNoteFilter === value))
+  button.title = label + '（' + count + '）'
+  button.innerHTML = '<svg class="opt-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>'
+  const text = document.createElement('span')
+  text.className = 'opt-label'
+  text.textContent = label
+  const badge = document.createElement('small')
+  badge.textContent = count
+  button.append(text, badge)
+  button.onclick = () => {
+    activeNoteFilter = (value === '' || activeNoteFilter === value) ? '' : value
+    closeNoteFilterPopover()
+    searchCollapsed.clear()
+    renderList()
+  }
+  return button
+}
+
+function renderNoteFilterOptions() {
+  const list = $('noteFilterList')
+  const { counts, untagged } = cachedNoteStats
+  const q = $('noteFilterSearch').value.trim().toLowerCase()
+  const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || folderOrder.compare(a[0], b[0]))
+  const nodes = []
+  if (!q) {
+    nodes.push(noteFilterOption('全部素材', clips.length, ''))
+    if (untagged) nodes.push(noteFilterOption('未打标签', untagged, UNTAGGED_FILTER))
+    const sep = document.createElement('div')
+    sep.className = 'filter-sep'
+    sep.setAttribute('aria-hidden', 'true')
+    nodes.push(sep)
+    for (const [tag, count] of sorted) nodes.push(noteFilterOption(tag, count, tag))
+  } else {
+    for (const [tag, count] of sorted) {
+      if (tag.toLowerCase().includes(q)) nodes.push(noteFilterOption(tag, count, tag))
+    }
+    if (untagged && '未打标签'.includes(q)) nodes.push(noteFilterOption('未打标签', untagged, UNTAGGED_FILTER))
+    if (!nodes.length) {
+      const empty = document.createElement('p')
+      empty.className = 'filter-empty'
+      empty.textContent = '没有匹配的标签'
+      nodes.push(empty)
+    }
+  }
+  list.replaceChildren(...nodes)
+}
+
+function renderNoteFilters() {
+  const bar = $('noteFilters')
+  const counts = new Map()
+  let untagged = 0
+  for (const clip of clips) {
+    const tags = extractNoteTags(clip.note)
+    if (!tags.length) { untagged++; continue }
+    for (const tag of tags) counts.set(tag, (counts.get(tag) || 0) + 1)
+  }
+  cachedNoteStats = { counts, untagged }
+  if (!counts.size) {
+    activeNoteFilter = ''
+    closeNoteFilterPopover()
+    bar.hidden = true
+    return
+  }
+  if (activeNoteFilter === UNTAGGED_FILTER && !untagged) activeNoteFilter = ''
+  else if (activeNoteFilter && activeNoteFilter !== UNTAGGED_FILTER && !counts.has(activeNoteFilter)) activeNoteFilter = ''
+
+  const trigger = $('noteFilterToggle')
+  const active = Boolean(activeNoteFilter)
+  trigger.classList.toggle('active', active)
+  $('noteFilterClear').hidden = !active
+  if (!active) {
+    $('noteFilterLabel').textContent = '按标签筛选'
+    $('noteFilterCount').textContent = counts.size + ' 项'
+  } else if (activeNoteFilter === UNTAGGED_FILTER) {
+    $('noteFilterLabel').textContent = '未打标签'
+    $('noteFilterCount').textContent = untagged
+  } else {
+    $('noteFilterLabel').textContent = activeNoteFilter
+    $('noteFilterCount').textContent = counts.get(activeNoteFilter)
+  }
+  bar.hidden = false
+  if (!$('noteFilterPopover').hidden) renderNoteFilterOptions()
+}
+
+$('noteFilterToggle').onclick = () => {
+  if ($('noteFilterPopover').hidden) openNoteFilterPopover()
+  else closeNoteFilterPopover()
+}
+$('noteFilterClear').onclick = () => {
+  activeNoteFilter = ''
+  closeNoteFilterPopover()
+  searchCollapsed.clear()
+  renderList()
+}
+$('noteFilterSearch').oninput = renderNoteFilterOptions
+$('noteFilterSearch').onkeydown = event => {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') {
+    const first = $('noteFilterList').querySelector('.filter-option')
+    if (first) { event.preventDefault(); first.click() }
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    closeNoteFilterPopover({ restoreFocus: true })
+  }
+}
 
 function renderFolders(parent, branch, closed) {
-  const groups = [...branch.children.values()].sort((a, b) => folderOrder.compare(a.name, b.name))
+  const dir = sortDir === 'asc' ? 1 : -1
+  const groups = [...branch.children.values()].sort((a, b) => {
+    if (sortBy === 'updatedAt') {
+      const diff = (a.latest || 0) - (b.latest || 0)
+      if (diff) return diff * dir
+    }
+    return folderOrder.compare(a.name, b.name)
+  })
   for (const group of groups) {
     const details = document.createElement('details')
     details.className = 'folder'
@@ -296,31 +517,38 @@ function renderFolders(parent, branch, closed) {
     details.append(summary, children)
     parent.append(details)
   }
-  for (const clip of branch.clips) parent.append(clipRow(clip))
+  for (const clip of [...branch.clips].sort(compareClips)) parent.append(clipRow(clip))
 }
 
 function renderList() {
+  renderNoteFilters()
   const query = $('search').value.trim().toLowerCase()
+  const filtering = Boolean(query || activeNoteFilter)
   const tree = { children: new Map(), clips: [] }
   let matches = 0
   for (const clip of clips) {
+    if (activeNoteFilter) {
+      const tags = extractNoteTags(clip.note)
+      if (activeNoteFilter === UNTAGGED_FILTER ? tags.length > 0 : !tags.includes(activeNoteFilter)) continue
+    }
     const folderName = clip.folders.map(f => f.name).join('/')
     if (query && !(folderName + '/' + clip.name + ' ' + clip.note).toLowerCase().includes(query)) continue
     matches++
     let branch = tree
     for (const folder of clip.folders) {
       if (!branch.children.has(folder.path)) {
-        branch.children.set(folder.path, { ...folder, count: 0, children: new Map(), clips: [] })
+        branch.children.set(folder.path, { ...folder, count: 0, latest: 0, children: new Map(), clips: [] })
       }
       branch = branch.children.get(folder.path)
       branch.count++
+      branch.latest = Math.max(branch.latest, clip.updatedAt || 0)
     }
     branch.clips.push(clip)
   }
   thumbs.disconnect()
   $('items').replaceChildren()
-  renderFolders($('items'), tree, query ? searchCollapsed : collapsed)
-  if (!matches && query) {
+  renderFolders($('items'), tree, filtering ? searchCollapsed : collapsed)
+  if (!matches && filtering) {
     const hint = document.createElement('p')
     hint.textContent = '没有匹配的素材'
     $('items').append(hint)
@@ -346,17 +574,72 @@ function syncActiveNote(clip) {
   const row = $('items').querySelector('.item[data-id="' + CSS.escape(clip.id) + '"]')
   if (!row) return
   const info = row.querySelector('.item-text')
-  let noteEl = info.querySelector('small')
-  const text = clip.note?.trim() || ''
-  if (text) {
-    if (!noteEl) {
-      noteEl = document.createElement('small')
-      info.append(noteEl)
+  let tagRow = info.querySelector('.item-tags')
+  const tags = extractNoteTags(clip.note)
+  if (tags.length) {
+    if (!tagRow) {
+      tagRow = document.createElement('span')
+      tagRow.className = 'item-tags'
+      info.append(tagRow)
     }
-    noteEl.textContent = clip.note
-  } else if (noteEl) {
-    noteEl.remove()
+    tagRow.replaceChildren(...tags.map(tag => {
+      const pill = document.createElement('small')
+      pill.textContent = tag
+      return pill
+    }))
+  } else if (tagRow) {
+    tagRow.remove()
   }
+}
+
+function renderClipTags(clip) {
+  const container = $('clipTags')
+  const tags = extractNoteTags(clip?.note)
+  container.replaceChildren(...tags.map(tag => {
+    const token = document.createElement('span')
+    token.className = 'tag-token'
+    const label = document.createElement('span')
+    label.textContent = tag
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.textContent = '×'
+    remove.title = '移除标签「' + tag + '」'
+    remove.setAttribute('aria-label', '移除标签 ' + tag)
+    remove.disabled = busy
+    remove.onclick = () => removeClipTag(tag)
+    token.append(label, remove)
+    return token
+  }))
+  $('clipNote').placeholder = tags.length ? '继续添加标签…' : '添加标签，按回车或空格分隔…'
+}
+
+function saveClipTags(tags) {
+  if (!selected) return
+  const next = joinTags(tags)
+  edit({ note: next }, { immediate: true, recordUndo: false })
+  renderClipTags(selected)
+  syncActiveNote(selected)
+  if (activeNoteFilter || sortBy === 'tag' || sortBy === 'updatedAt') renderList()
+  else renderNoteFilters()
+}
+
+function addClipTags(raw) {
+  if (!selected) return false
+  const incoming = extractNoteTags(raw)
+  if (!incoming.length) return false
+  const current = extractNoteTags(selected.note)
+  const merged = [...current]
+  for (const tag of incoming) {
+    if (!merged.includes(tag)) merged.push(tag)
+  }
+  saveClipTags(merged)
+  return true
+}
+
+function removeClipTag(tag) {
+  if (!selected || busy) return
+  const next = extractNoteTags(selected.note).filter(t => t !== tag)
+  saveClipTags(next)
 }
 
 // Segments & cut markers
@@ -436,8 +719,10 @@ function controls() {
     !!selected?.cuts?.some(cut => Math.abs(cut - time) < 0.001)
   $('capture').disabled = busy || !ready || video.seeking || video.readyState < 2
   $('overwrite').disabled = busy || !ready || !/\.(mp4|m4v|mov)$/i.test(selected?.name || '')
-  for (const id of ['remove', 'reveal', 'importFiles', 'importFolder', 'firstImport', 'makeProxy']) $(id).disabled = busy
+  for (const id of ['renameBtn', 'remove', 'trash', 'reveal', 'importFiles', 'importFolder', 'firstImport', 'makeProxy']) $(id).disabled = busy
+  $('renameBtn').disabled = busy || !selected
   $('clipNote').disabled = busy || !selected
+  for (const btn of $('clipTags').querySelectorAll('button')) btn.disabled = busy
   const total = duration() || 1
   $('seek').max = total
   $('seek').value = video.currentTime || 0
@@ -463,6 +748,7 @@ function controls() {
 }
 
 function select(clip, { rebuild = false } = {}) {
+  endRename()
   flushEdit()
   finishDrag(false)
   video.pause()
@@ -477,12 +763,14 @@ function select(clip, { rebuild = false } = {}) {
     showMetadata(clip, generation)
     $('name').textContent = clip.name
     $('filePath').textContent = clip.path
-    $('clipNote').value = clip.note || ''
+    $('clipNote').value = ''
+    renderClipTags(clip)
     video.src = 'clip://' + (compatible.has(clip.id) ? 'proxy/' : 'source/') + clip.id + '?v=' + generation
     video.playbackRate = rates[rateIndex]
   } else {
     video.removeAttribute('src')
     $('clipNote').value = ''
+    renderClipTags(null)
   }
   video.load()
   renderSegments()
@@ -519,7 +807,7 @@ function edit(values, { immediate = true, recordUndo = true } = {}) {
   if (!selected) return
   const clip = selected
   if (recordUndo && ('start' in values || 'end' in values || 'cuts' in values)) pushUndo(clip)
-  Object.assign(clip, values)
+  Object.assign(clip, values, { updatedAt: Date.now() })
   const snapshot = { start: clip.start, end: clip.end, cuts: clip.cuts, note: clip.note }
   renderSegments()
   controls()
@@ -564,6 +852,7 @@ function applyImportResult(result) {
   if (!result) { status('已取消导入'); return }
   clips = result.clips
   $('search').value = ''
+  activeNoteFilter = ''
   select(clips.find(c => c.id === (result.first || selected?.id)) || clips[0], { rebuild: true })
   status('已导入 ' + result.added + ' 条，重复 ' + result.duplicate + ' 条' + (result.skipped ? '，无法读取 ' + result.skipped + ' 项' : ''))
 }
@@ -609,12 +898,47 @@ window.addEventListener('drop', event => {
 $('search').oninput = () => { searchCollapsed.clear(); renderList() }
 $('importFiles').onclick = $('firstImport').onclick = () => pick('files')
 $('importFolder').onclick = () => pick('folder')
+$('tagEditor').onclick = event => {
+  if (!event.target.closest('button') && !busy && selected) $('clipNote').focus()
+}
+$('clipNote').onkeydown = event => {
+  if (!selected || event.isComposing || event.keyCode === 229) return
+  const val = $('clipNote').value
+  if (['Enter', ',', '，', '、', ';', '；', ' '].includes(event.key)) {
+    if (val.trim()) {
+      event.preventDefault()
+      addClipTags(val)
+      $('clipNote').value = ''
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+    }
+  } else if (event.key === 'Backspace' && !val) {
+    const tags = extractNoteTags(selected.note)
+    if (tags.length) {
+      event.preventDefault()
+      saveClipTags(tags.slice(0, -1))
+    }
+  }
+}
 $('clipNote').oninput = () => {
   if (!selected) return
-  edit({ note: $('clipNote').value }, { immediate: false, recordUndo: false })
-  syncActiveNote(selected)
+  const val = $('clipNote').value
+  if (/[,，、;；\r\n]/.test(val)) {
+    const parts = val.split(/[,，、;；\r\n]+/)
+    const tail = parts.pop() || ''
+    if (parts.some(p => p.trim())) {
+      addClipTags(parts.join(','))
+      $('clipNote').value = tail
+    }
+  }
 }
-$('clipNote').onblur = flushEdit
+$('clipNote').onblur = () => {
+  if (selected && $('clipNote').value.trim()) {
+    addClipTags($('clipNote').value)
+    $('clipNote').value = ''
+  }
+  flushEdit()
+}
 $('seek').oninput = () => {
   if (hasSelection()) video.pause()
   video.currentTime = Number($('seek').value)
@@ -699,45 +1023,202 @@ $('makeProxy').onclick = () => task(async () => {
   status('兼容预览已就绪')
 }, true)
 
-document.addEventListener('click', event => {
-  if (!$('more').contains(event.target)) $('more').open = false
-})
+document.addEventListener('pointerdown', event => {
+  const target = event.target
+  if ($('more').open && !$('more').contains(target)) $('more').open = false
+  if (!$('noteFilterPopover').hidden && !$('noteFilters').contains(target)) closeNoteFilterPopover()
+  if (!$('sortPopover').hidden && !$('sortMenu').contains(target)) closeSortPopover()
+  if (renaming && !$('renameBox').contains(target)) commitRename()
+  if (document.activeElement === $('clipNote') && !$('tagEditor').contains(target)) {
+    if (selected && $('clipNote').value.trim()) {
+      addClipTags($('clipNote').value)
+      $('clipNote').value = ''
+    }
+    $('clipNote').blur()
+  }
+}, true)
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && $('more').open) {
     $('more').open = false
     $('more').querySelector('summary').focus()
+  } else if (event.key === 'Escape' && !$('noteFilterPopover').hidden) {
+    closeNoteFilterPopover({ restoreFocus: true })
+  } else if (event.key === 'Escape' && !$('sortPopover').hidden) {
+    closeSortPopover({ restoreFocus: true })
   }
 })
+// Inline file rename (preserves original file extension)
+let renaming = false
+function splitFileName(name) {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? { base: name.slice(0, dot), ext: name.slice(dot) } : { base: name, ext: '' }
+}
+function endRename() {
+  renaming = false
+  $('renameBox').hidden = true
+  $('name').hidden = false
+  $('renameBtn').hidden = false
+}
+function startRename() {
+  if (busy || !selected || renaming) return
+  $('more').open = false
+  const { base, ext } = splitFileName(selected.name)
+  renaming = true
+  $('name').hidden = true
+  $('renameBtn').hidden = true
+  $('renameBox').hidden = false
+  $('renameInput').value = base
+  $('renameExt').textContent = ext
+  $('renameInput').focus()
+  $('renameInput').select()
+}
+function commitRename() {
+  if (!renaming || !selected) return
+  const clip = selected
+  const { base } = splitFileName(clip.name)
+  const nextBase = $('renameInput').value.trim()
+  endRename()
+  if (nextBase === base) return
+  if (!nextBase) {
+    fail(new Error('文件名不能为空'))
+    return
+  }
+  task(async () => {
+    const result = await api.rename(clip.id, nextBase)
+    clips = result.clips
+    selected = clips.find(c => c.id === result.id) || selected
+    if (selected) {
+      $('name').textContent = selected.name
+      $('filePath').textContent = selected.path
+    }
+    renderList()
+    syncSidebarState()
+    status('已重命名为 ' + selected.name)
+  })
+}
+$('name').ondblclick = startRename
+$('renameBtn').onclick = startRename
+$('renameInput').onkeydown = event => {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    commitRename()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    endRename()
+  }
+}
+$('renameInput').onblur = () => { if (renaming) commitRename() }
+
 $('reveal').onclick = () => {
   $('more').open = false
   const id = selected.id
   task(() => api.reveal(id))
 }
-$('remove').onclick = () => {
-  $('more').open = false
-  const id = selected.id
-  task(async () => {
-    const remaining = await api.remove(id)
-    if (!remaining) return
-    clips = remaining
-    compatible.delete(id)
-    undoStacks.delete(id)
-    thumbs.invalidate(id)
-    select(clips[0], { rebuild: true })
-    status('已移出素材库，磁盘文件保留')
+const SHEET_ICONS = {
+  export: '<svg viewBox="0 0 24 24"><path d="M12 3v12m0-12 4.5 4.5M12 3 7.5 7.5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>',
+  overwrite: '<svg viewBox="0 0 24 24"><path d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/></svg>',
+  remove: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="M9 13h6"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>'
+}
+
+for (const dlg of [$('noteDialog'), $('confirmDialog')]) {
+  dlg.addEventListener('click', event => {
+    if (event.target === dlg) dlg.close('cancel')
   })
 }
+
+function confirmSheet({ title, detail, confirmText, tone = 'default', icon = 'remove' }) {
+  return new Promise(resolve => {
+    const dialog = $('confirmDialog')
+    $('confirmTitle').textContent = title
+    $('confirmDetail').textContent = detail
+    $('confirmIcon').className = 'sheet-icon' + (tone === 'danger' ? ' danger' : tone === 'warn' ? ' warn' : '')
+    $('confirmIcon').innerHTML = SHEET_ICONS[icon] || SHEET_ICONS.remove
+    const ok = $('confirmOk')
+    ok.textContent = confirmText
+    ok.className = tone === 'danger' ? 'danger-filled' : 'filled'
+    dialog.returnValue = ''
+    dialog.onclose = () => resolve(dialog.returnValue === 'ok')
+    dialog.showModal()
+  })
+}
+
+$('remove').onclick = async () => {
+  $('more').open = false
+  if (busy || !selected) return
+  const clip = selected
+  const confirmed = await confirmSheet({
+    title: '移出素材库？',
+    detail: '「' + clip.name + '」将移动到「已移出素材」临时目录，便于与留在素材库的文件区分；素材库中的标签和切点将被移除。',
+    confirmText: '移出素材库',
+    tone: 'warn',
+    icon: 'remove'
+  })
+  if (!confirmed) return
+  task(async () => {
+    const result = await api.remove(clip.id)
+    if (!result) return
+    clips = result.clips
+    compatible.delete(clip.id)
+    undoStacks.delete(clip.id)
+    thumbs.invalidate(clip.id)
+    select(clips[0], { rebuild: true })
+    status(result.movedTo ? '已移出素材库，文件已移至「已移出素材」目录' : '已移出素材库')
+  })
+}
+$('trash').onclick = async () => {
+  $('more').open = false
+  if (busy || !selected) return
+  const clip = selected
+  const confirmed = await confirmSheet({
+    title: '将文件移到废纸篓？',
+    detail: '「' + clip.name + '」将被移到系统废纸篓，并同时从素材库中移除。',
+    confirmText: '移到废纸篓',
+    tone: 'danger',
+    icon: 'trash'
+  })
+  if (!confirmed) return
+  task(async () => {
+    const remaining = await api.trash(clip.id)
+    if (!remaining) return
+    clips = remaining
+    compatible.delete(clip.id)
+    undoStacks.delete(clip.id)
+    thumbs.invalidate(clip.id)
+    select(clips[0], { rebuild: true })
+    status('已将文件移到废纸篓')
+  })
+}
+
+function updateOverwriteNotice() {
+  const fast = $('fastCopy').checked
+  $('overwriteWarningText').textContent = fast
+    ? '保留原画质与 HDR，起止点可能偏移 1~2 秒；覆盖后无法撤销。'
+    : '逐帧精确裁切，但会重编码为 H.264（HDR 信息将丢失）；覆盖后无法撤销。'
+}
+$('fastCopy').onchange = updateOverwriteNotice
 
 function output(mode) {
   if (!selected || !duration()) return
   flushEdit()
   video.pause()
   const dialog = $('noteDialog')
-  $('noteTitle').textContent = mode === 'overwrite' ? '覆盖原片' : '导出为新文件'
+  const overwrite = mode === 'overwrite'
+  $('noteTitle').textContent = overwrite ? '覆盖原片' : '导出为新文件'
+  $('noteSubtitle').textContent = selected.name
+  $('noteIcon').className = 'sheet-icon' + (overwrite ? ' warn' : '')
+  $('noteIcon').innerHTML = overwrite ? SHEET_ICONS.overwrite : SHEET_ICONS.export
   $('note').value = selected.note || ''
   const canFastCopy = /\.(mp4|m4v|mov)$/i.test(selected.name || '')
   $('fastCopyRow').hidden = !canFastCopy
   $('fastCopy').checked = false
+  $('overwriteWarning').hidden = !overwrite
+  if (overwrite) updateOverwriteNotice()
+  const submit = $('noteSubmit')
+  submit.textContent = overwrite ? '覆盖原片' : '继续'
+  submit.className = overwrite ? 'danger-filled' : 'filled'
   dialog.returnValue = ''
   dialog.onclose = () => {
     if (dialog.returnValue === 'continue') saveVideo(mode, $('note').value, { fastCopy: canFastCopy && $('fastCopy').checked })
@@ -755,6 +1236,7 @@ function saveVideo(mode, note, options) {
     undoStacks.delete(result.id)
     thumbs.invalidate(result.id)
     $('search').value = ''
+    activeNoteFilter = ''
     select(clips.find(c => c.id === result.id), { rebuild: true })
     status('已保存到 ' + result.file)
   }, true)
@@ -770,7 +1252,7 @@ document.addEventListener('keydown', event => {
     if (event.key === 'Escape') finishDrag(false)
     return
   }
-  if ($('noteDialog').open || busy || !selected || !duration() ||
+  if ($('noteDialog').open || $('confirmDialog').open || busy || !selected || !duration() ||
       event.target.closest('aside,textarea,input,[contenteditable]')) return
 
   if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {

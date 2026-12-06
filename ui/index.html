@@ -11,12 +11,57 @@
   <div class="side-title">
     <h2>素材库</h2>
     <span id="total" class="count">0</span>
-    <button id="themeToggle" class="icon-btn" aria-label="切换主题" title="主题：跟随系统">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
-    </button>
+    <div class="side-actions">
+      <div id="sortMenu" class="sort-menu">
+        <button id="sortToggle" type="button" class="icon-btn" aria-label="排序方式" aria-haspopup="menu" aria-expanded="false" title="排序：文件名 ↑">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5"/></svg>
+        </button>
+        <div id="sortPopover" class="sort-popover" role="menu" aria-label="排序方式" hidden>
+          <button type="button" role="menuitemradio" class="filter-option" data-sort="name" aria-checked="true">
+            <svg class="opt-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>
+            <span class="opt-label">文件名</span>
+            <small class="sort-dir"></small>
+          </button>
+          <button type="button" role="menuitemradio" class="filter-option" data-sort="updatedAt" aria-checked="false">
+            <svg class="opt-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>
+            <span class="opt-label">编辑时间</span>
+            <small class="sort-dir"></small>
+          </button>
+          <button type="button" role="menuitemradio" class="filter-option" data-sort="tag" aria-checked="false">
+            <svg class="opt-check" viewBox="0 0 20 20" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>
+            <span class="opt-label">标签名</span>
+            <small class="sort-dir"></small>
+          </button>
+        </div>
+      </div>
+      <button id="themeToggle" class="icon-btn" aria-label="切换主题" title="主题：跟随系统">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+      </button>
+    </div>
   </div>
   <div class="imports"><button id="importFiles" class="filled">＋ 导入视频</button><button id="importFolder">导入文件夹</button></div>
-  <input id="search" type="search" placeholder="搜索文件夹、文件名或备注" aria-label="搜索素材">
+  <div class="search-box">
+    <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+    <input id="search" type="search" placeholder="搜索文件夹、文件名或标签" aria-label="搜索素材">
+  </div>
+  <div id="noteFilters" class="note-filter-bar" hidden>
+    <button id="noteFilterToggle" type="button" class="filter-trigger" aria-haspopup="listbox" aria-expanded="false">
+      <svg class="filter-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/></svg>
+      <span id="noteFilterLabel">按标签筛选</span>
+      <small id="noteFilterCount"></small>
+      <svg class="filter-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>
+    </button>
+    <button id="noteFilterClear" type="button" class="filter-clear" aria-label="清除标签筛选" title="清除筛选" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8"/></svg>
+    </button>
+    <div id="noteFilterPopover" class="filter-popover" hidden>
+      <div class="filter-search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        <input id="noteFilterSearch" type="search" placeholder="筛选标签…" aria-label="筛选标签" autocomplete="off">
+      </div>
+      <div id="noteFilterList" class="filter-list" role="listbox" aria-label="标签列表"></div>
+    </div>
+  </div>
   <div id="items" class="items" aria-label="素材列表"></div>
 </aside>
 <div id="divider" role="separator" aria-label="素材库宽度" aria-orientation="vertical" aria-controls="library" tabindex="0" title="拖动调整宽度，双击恢复默认"></div>
@@ -31,12 +76,25 @@
   <section id="editor" hidden>
     <div class="clip-title">
       <div class="clip-heading">
-        <h1 id="name"></h1>
+        <div class="clip-name-row">
+          <h1 id="name" title="双击重命名"></h1>
+          <button id="renameBtn" class="icon-btn rename-btn" aria-label="重命名" title="重命名">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+          <div id="renameBox" class="rename-box" hidden>
+            <input id="renameInput" type="text" maxlength="200" aria-label="文件名（不含扩展名）" autocomplete="off" spellcheck="false">
+            <span id="renameExt" class="rename-ext"></span>
+          </div>
+        </div>
         <p id="filePath"></p>
         <div id="metadata" role="group" aria-label="视频规格"></div>
-        <div class="inline-note"><input id="clipNote" type="text" maxlength="4000" placeholder="添加备注…" aria-label="素材备注"></div>
+        <div class="inline-note" id="tagEditor">
+          <svg class="inline-note-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/></svg>
+          <div id="clipTags" class="clip-tags"></div>
+          <input id="clipNote" type="text" maxlength="200" placeholder="添加标签，按回车或空格分隔…" aria-label="素材标签" autocomplete="off">
+        </div>
       </div>
-      <details id="more" class="more"><summary aria-label="更多素材操作" title="更多素材操作">···</summary><div class="more-menu"><button id="reveal">显示文件</button><button id="remove">移出素材库</button></div></details>
+      <details id="more" class="more"><summary aria-label="更多素材操作" title="更多素材操作">···</summary><div class="more-menu"><button id="reveal">显示文件</button><button id="remove">移出素材库</button><div class="menu-sep" aria-hidden="true"></div><button id="trash" class="danger" title="将磁盘上的原文件移到废纸篓">删除文件</button></div></details>
     </div>
     <div class="viewer"><video id="video" crossorigin="anonymous" preload="auto" playsinline></video>
       <div class="viewer-message" id="viewerMessage" hidden><span id="mediaError"></span><button id="makeProxy">生成兼容预览</button></div>
@@ -82,13 +140,35 @@
 </div>
 </div>
 <div id="dropOverlay" class="drop-overlay" hidden><div>松开即可导入视频或文件夹</div></div>
-<dialog id="noteDialog" aria-labelledby="noteTitle">
+<dialog id="noteDialog" class="sheet-dialog" aria-labelledby="noteTitle">
   <form method="dialog" class="notebox">
-    <h2 id="noteTitle"></h2>
-    <label for="note">素材备注（选填）</label>
-    <textarea id="note" rows="3" maxlength="4000" placeholder="记录镜头内容或用途" autofocus></textarea>
-    <label class="option-row" id="fastCopyRow"><input id="fastCopy" type="checkbox"><span>快速无损切分（不重编码，按关键帧对齐）</span></label>
-    <div class="exportbar"><button value="cancel">取消</button><button value="continue" class="filled">继续</button></div>
+    <div class="sheet-header">
+      <div id="noteIcon" class="sheet-icon" aria-hidden="true"></div>
+      <div class="sheet-titles">
+        <h2 id="noteTitle"></h2>
+        <p id="noteSubtitle" class="sheet-sub"></p>
+      </div>
+    </div>
+    <label for="note">素材标签（选填）</label>
+    <textarea id="note" rows="2" maxlength="4000" placeholder="输入标签，可用空格或逗号分隔" autofocus></textarea>
+    <label class="option-row" id="fastCopyRow"><input id="fastCopy" type="checkbox"><span>快速无损切分（保留原画质，不重编码）</span></label>
+    <div id="overwriteWarning" class="sheet-callout" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/></svg>
+      <p id="overwriteWarningText"></p>
+    </div>
+    <div class="exportbar"><button value="cancel">取消</button><button id="noteSubmit" value="continue" class="filled">继续</button></div>
+  </form>
+</dialog>
+<dialog id="confirmDialog" class="sheet-dialog confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmDetail">
+  <form method="dialog" class="notebox">
+    <div class="sheet-header">
+      <div id="confirmIcon" class="sheet-icon" aria-hidden="true"></div>
+      <div class="sheet-titles">
+        <h2 id="confirmTitle"></h2>
+        <p id="confirmDetail" class="sheet-detail"></p>
+      </div>
+    </div>
+    <div class="exportbar"><button value="cancel">取消</button><button id="confirmOk" value="ok" class="filled">确定</button></div>
   </form>
 </dialog>
 <script type="module" src="renderer.js"></script>

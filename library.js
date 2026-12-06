@@ -38,10 +38,17 @@ class Library {
   }
   rows() {
     const roots = new Set(this.clips.map(c => c.root).filter(Boolean))
-    return this.clips.map(clip => ({
-      ...clip,
-      folders: folderChain(clip.path, roots).map(dir => ({ path: dir, name: path.basename(dir) || dir }))
-    }))
+    return this.clips.map(clip => {
+      let updatedAt = Number.isFinite(clip.updatedAt) ? clip.updatedAt : 0
+      if (!updatedAt) {
+        try { updatedAt = Math.round(fs.statSync(clip.path).mtimeMs) } catch { updatedAt = 0 }
+      }
+      return {
+        ...clip,
+        updatedAt,
+        folders: folderChain(clip.path, roots).map(dir => ({ path: dir, name: path.basename(dir) || dir }))
+      }
+    })
   }
   add(files, note = '', importedRoots = []) {
     const roots = new Set([...this.clips.map(c => c.root).filter(Boolean), ...importedRoots])
@@ -60,7 +67,9 @@ class Library {
         }
         continue
       }
-      const clip = { id: randomUUID(), path: file, name: path.basename(file), note, start: 0, end: null }
+      let mtime = Date.now()
+      try { mtime = Math.round(fs.statSync(file).mtimeMs) || mtime } catch {}
+      const clip = { id: randomUUID(), path: file, name: path.basename(file), note, start: 0, end: null, updatedAt: mtime }
       if (root) clip.root = root
       index.set(file, items.length)
       items.push(clip)
@@ -71,7 +80,7 @@ class Library {
   }
   update(id, changes) {
     const clip = this.get(id)
-    const next = { ...clip, ...changes }
+    const next = { ...clip, ...changes, updatedAt: Date.now() }
     this.commit(this.clips.map(c => c.id === id ? next : c))
     return next
   }

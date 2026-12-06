@@ -5,7 +5,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { path: ffmpeg } = require('@ffmpeg-installer/ffmpeg')
-const { exportCut, discover, suggestName, preview, metadata } = require('../media')
+const { exportCut, discover, suggestName, preview, metadata, renameFile, moveToRemovedDir, REMOVED_DIR_NAME } = require('../media')
 const { Library } = require('../library')
 
 test('导入去重、备注和粗剪范围恢复、移出仅影响素材库', async t => {
@@ -80,4 +80,69 @@ test('旧素材按所在目录归组，重复导入父目录后保留备注并�
   assert.deepEqual(restored.folders.map(f => f.name), ['旅行','杭州','素材'])
   assert.equal(restored.note, old.note)
   assert.equal(restored.id, old.id)
+})
+
+test('重命名仅修改名称、保留扩展名，并校验非法字符与同名冲突', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'takepick-rename-'))
+  t.after(() => fs.rm(dir, { recursive:true, force:true }))
+  const first = path.join(dir, '原始.MOV')
+  const other = path.join(dir, '已存在.MOV')
+  await fs.writeFile(first, 'video-a')
+  await fs.writeFile(other, 'video-b')
+  await assert.rejects(renameFile(first, '   '), /不能为空/)
+  await assert.rejects(renameFile(first, '.hidden'), /以点开头/)
+  await assert.rejects(renameFile(first, 'bad/name'), /特殊字符/)
+  await assert.rejects(renameFile(first, '已存在'), /同名文件已存在/)
+  const same = await renameFile(first, '原始')
+  assert.equal(same.name, '原始.MOV')
+  const renamed = await renameFile(first, '夜景片段')
+  assert.equal(renamed.name, '夜景片段.MOV')
+  assert.equal(await fs.readFile(renamed.path, 'utf8'), 'video-a')
+  await assert.rejects(fs.access(first))
+})
+
+test('标签解析支持空格、中英文逗号、顿号与 # 标签', async () => {
+  const { extractNoteTags } = await import('../ui/utils.js')
+  assert.deepEqual(extractNoteTags(''), [])
+  assert.deepEqual(extractNoteTags('   '), [])
+  assert.deepEqual(extractNoteTags('日落'), ['日落'])
+  assert.deepEqual(extractNoteTags('日落，夜景、空镜, 日落'), ['日落', '夜景', '空镜'])
+  assert.deepEqual(extractNoteTags('#日落 #夜景'), ['日落', '夜景'])
+  assert.deepEqual(extractNoteTags('杭州 日落 空镜'), ['杭州', '日落', '空镜'])
+})
+
+test('移出素材库时将文件移到「已移出素材」目录，同名自动递增，重新导入忽略该目录', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'takepick-removed-'))
+  t.after(() => fs.rm(dir, { recursive:true, force:true }))
+  const sub = path.join(dir, '杭州')
+  await fs.mkdir(sub, { recursive:true })
+  const a = path.join(sub, 'A.mp4'), b = path.join(dir, 'A.mp4'), stay = path.join(sub, 'Stay.mp4')
+  await fs.writeFile(a, 'first')
+  await fs.writeFile(b, 'second')
+  await fs.writeFile(stay, 'keep')
+  const moved1 = await moveToRemovedDir(a, dir)
+  assert.equal(path.basename(path.dirname(moved1)), REMOVED_DIR_NAME)
+  assert.equal(path.basename(moved1), 'A.mp4')
+  await assert.rejects(fs.access(a))
+  const moved2 = await moveToRemovedDir(b, dir)
+  assert.equal(path.basename(moved2), 'A_1.mp4')
+  assert.equal(await fs.readFile(moved2, 'utf8'), 'second')
+  const { files } = await discover([dir])
+  assert.deepEqual(files, [await fs.realpath(stay)])
+})
+
+test('metadata 提取拍摄时间与拍摄设备（去重品牌前缀）', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'takepick-meta-'))
+  t.after(() => fs.rm(dir, { recursive:true, force:true }))
+  const mov = path.join(dir, 'shot.mov')
+  execFileSync(ffmpeg, ['-loglevel','error','-f','lavfi','-i','testsrc2=size=160x90:rate=25',
+    '-t','1','-c:v','libx264',
+    '-metadata','creation_time=2025-08-15T10:32:10Z',
+    '-metadata','com.apple.quicktime.make=DJI',
+    '-metadata','com.apple.quicktime.model=DJI Osmo Pocket 3',
+    '-movflags','use_metadata_tags', mov])
+  const info = await metadata(mov)
+  assert.equal(info.device, 'DJI Osmo Pocket 3')
+  assert.equal(info.recordedSource, 'metadata')
+  assert.equal(info.recordedAt, '2025-08-15T10:32:10.000Z')
 })

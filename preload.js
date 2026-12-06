@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 const api = {}
-for (const name of ['list','metadata','import','importPaths','edit','remove','reveal','cancel','proxy','capture','export']) {
+for (const name of ['list','metadata','import','importPaths','edit','rename','remove','trash','reveal','cancel','proxy','capture','export']) {
   api[name] = (...args) => ipcRenderer.invoke(name, ...args)
 }
 api.getPathForFile = file => webUtils.getPathForFile(file)

@@ -125,7 +125,7 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     await page.locator('#overwrite').click()
     assert.equal(await page.locator('#note').inputValue(), '')
     await page.locator('#note').fill('原片日落')
-    await page.getByRole('button', { name:'继续' }).click()
+    await page.locator('#noteSubmit').click()
     await page.waitForFunction(() => document.querySelector('#status').textContent.endsWith('/A.mp4') && document.querySelector('video').duration < 2.2)
     await desktop.close()
     desktop = await _electron.launch(options)
@@ -244,13 +244,13 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     assert.deepEqual(await desktop.evaluate(() => globalThis.revealed), [await fs.realpath(second)])
     await more.click()
     await page.locator('#remove').click()
-    await page.waitForFunction(() => !document.querySelector('#remove').disabled)
+    await page.locator('#confirmDialog').getByRole('button', { name:'取消' }).click()
     assert.equal(await page.locator('#name').textContent(), 'B.mp4')
-    await desktop.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response:1 }) })
     await more.click()
     await page.locator('#remove').click()
+    await page.locator('#confirmOk').click()
     await page.waitForFunction(() => document.querySelector('#total').textContent === '3')
-    assert.deepEqual(await fs.readFile(second), original)
+    assert.deepEqual(await fs.readFile(path.join(root, '已移出素材', 'B.mp4')), original)
     assert.equal(await page.locator('.item').filter({ hasText:'B.mp4' }).count(), 0)
 
     // Verify new shortcuts (I/O + undo), rate toggle, resetRange, inline note, and theme toggle.
@@ -271,6 +271,183 @@ test('桌面批量导入、播放、拖拽选段、自动保存、另存与覆�
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
     await page.locator('#themeToggle').click()
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  } finally {
+    if (desktop) await desktop.close().catch(() => {})
+    await fs.rm(dir, { recursive:true, force:true })
+  }
+})
+
+test('桌面重命名仅修改文件名并保留扩展名', { timeout:60000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'takepick-rename-ui-'))
+  let desktop
+  try {
+    const file = path.join(dir, '原始镜头.MOV')
+    execFileSync(require('@ffmpeg-installer/ffmpeg').path, ['-loglevel','error','-f','lavfi','-i','testsrc2=size=160x90:rate=25',
+      '-t','1','-c:v','libx264',file])
+    const packaged = process.env.TAKEPICK_TEST_EXECUTABLE
+    const options = { executablePath:packaged || require('electron'), args:[...(packaged ? [] : [path.resolve(__dirname,'..')]),
+      '--user-data-dir=' + path.join(dir,'profile')] }
+    desktop = await _electron.launch(options)
+    const page = await desktop.firstWindow()
+    await desktop.evaluate(({ dialog }, { file }) => {
+      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[file] })
+    }, { file })
+    await page.locator('#firstImport').click()
+    await page.waitForFunction(() => document.querySelector('#name').textContent === '原始镜头.MOV')
+
+    // Click inline rename button: only stem is editable, extension is fixed.
+    await page.locator('#renameBtn').click()
+    assert.equal(await page.locator('#renameInput').inputValue(), '原始镜头')
+    assert.equal(await page.locator('#renameExt').textContent(), '.MOV')
+    await page.locator('#renameInput').fill('取消的名称')
+    await page.keyboard.press('Escape')
+    assert.equal(await page.locator('#name').textContent(), '原始镜头.MOV')
+
+    // Rename via double-clicking title, then click outside (#filePath) to commit & dismiss automatically.
+    assert.equal(await page.locator('#more #rename').count(), 0)
+    await page.locator('#name').dblclick()
+    await page.locator('#renameInput').fill('黄昏镜头')
+    await page.locator('#filePath').click()
+    await page.waitForFunction(() => document.querySelector('#name').textContent === '黄昏镜头.MOV')
+    assert.equal(await page.locator('#renameBox').isHidden(), true)
+    assert.equal(await page.locator('.item.active strong').textContent(), '黄昏镜头.MOV')
+    assert.ok((await page.locator('#filePath').textContent()).endsWith(path.sep + '黄昏镜头.MOV'))
+    const renamedFile = path.join(dir, '黄昏镜头.MOV')
+    await fs.access(renamedFile)
+    await assert.rejects(fs.access(file))
+
+    // Opening #more and clicking outside (#filePath) closes #more automatically.
+    await page.locator('.clip-title #more summary').click()
+    assert.equal(await page.locator('#more').evaluate(el => el.open), true)
+    await page.locator('#filePath').click()
+    assert.equal(await page.locator('#more').evaluate(el => el.open), false)
+
+    // Metadata displays shooting/file time.
+    await page.locator('#metadata span[title*="时间"]').waitFor()
+
+    // Delete file (move to Trash) shows custom sheet, then removes from library and calls shell.trashItem.
+    await desktop.evaluate(({ shell }) => {
+      globalThis.trashed = []
+      shell.trashItem = async filePath => { globalThis.trashed.push(filePath) }
+    })
+    await page.locator('.clip-title #more summary').click()
+    await page.locator('#trash').click()
+    await page.locator('#confirmDialog').waitFor({ state:'visible' })
+    await page.locator('#confirmOk').click()
+    await page.waitForFunction(() => document.querySelector('#total').textContent === '0')
+    assert.deepEqual(await desktop.evaluate(() => globalThis.trashed), [await fs.realpath(renamedFile)])
+  } finally {
+    if (desktop) await desktop.close().catch(() => {})
+    await fs.rm(dir, { recursive:true, force:true })
+  }
+})
+
+test('桌面多标签编辑、按标签过滤与移出至临时目录', { timeout:60000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'takepick-filter-ui-'))
+  let desktop
+  try {
+    const a = path.join(dir, 'A.mp4'), b = path.join(dir, 'B.mp4'), c = path.join(dir, 'C.mp4')
+    execFileSync(require('@ffmpeg-installer/ffmpeg').path, ['-loglevel','error','-f','lavfi','-i','testsrc2=size=160x90:rate=25',
+      '-t','1','-c:v','libx264',a])
+    await fs.copyFile(a, b)
+    await fs.copyFile(a, c)
+    const packaged = process.env.TAKEPICK_TEST_EXECUTABLE
+    const options = { executablePath:packaged || require('electron'), args:[...(packaged ? [] : [path.resolve(__dirname,'..')]),
+      '--user-data-dir=' + path.join(dir,'profile')] }
+    desktop = await _electron.launch(options)
+    const page = await desktop.firstWindow()
+    await desktop.evaluate(({ dialog }, files) => {
+      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:files })
+      dialog.showMessageBox = async () => ({ response:1 })
+    }, [a, b, c])
+    await page.locator('#firstImport').click()
+    await page.waitForFunction(() => document.querySelectorAll('.item').length === 3)
+    assert.equal(await page.locator('#noteFilters').isHidden(), true)
+
+    // Add multiple tags to A (via Enter + comma) and verify visual tag tokens & sidebar pills.
+    await page.locator('.item').filter({ hasText:'A.mp4' }).click()
+    await page.locator('#clipNote').fill('日落')
+    await page.keyboard.press('Enter')
+    await page.locator('#clipNote').fill('空镜')
+    await page.keyboard.press('Enter')
+    assert.equal(await page.locator('#clipTags .tag-token').count(), 2)
+    assert.equal(await page.locator('.item.active .item-tags small').count(), 2)
+
+    // Add multiple tags to B via space-separated input + blur.
+    await page.locator('.item').filter({ hasText:'B.mp4' }).click()
+    await page.locator('#clipNote').fill('#日落 #夜景')
+    await page.locator('#clipNote').blur()
+    assert.equal(await page.locator('#clipTags .tag-token').count(), 2)
+
+    await page.locator('#noteFilters').waitFor({ state:'visible' })
+    const toggle = page.locator('#noteFilterToggle')
+    const popover = page.locator('#noteFilterPopover')
+    await toggle.click()
+    await popover.waitFor({ state:'visible' })
+    const sunsetOpt = page.locator('#noteFilterList button[data-tag="日落"]')
+    assert.equal(await sunsetOpt.locator('small').textContent(), '2')
+
+    // Filter by '日落' -> shows A and B.
+    await sunsetOpt.click()
+    assert.equal(await popover.isHidden(), true)
+    assert.equal(await page.locator('#noteFilterLabel').textContent(), '日落')
+    assert.equal(await page.locator('.item').count(), 2)
+    assert.equal(await page.locator('.item').filter({ hasText:'C.mp4' }).count(), 0)
+
+    // Search inside popover for '夜' and press Enter -> selects '夜景' -> shows only B.
+    await toggle.click()
+    await page.locator('#noteFilterSearch').fill('夜')
+    await page.keyboard.press('Enter')
+    assert.equal(await page.locator('#noteFilterLabel').textContent(), '夜景')
+    assert.equal(await page.locator('.item').count(), 1)
+    assert.equal(await page.locator('.item strong').textContent(), 'B.mp4')
+
+    // Filter by '未打标签' -> shows only C.
+    await toggle.click()
+    await page.locator('#noteFilterList button[data-tag="__untagged__"]').click()
+    assert.equal(await page.locator('.item').count(), 1)
+    assert.equal(await page.locator('.item strong').textContent(), 'C.mp4')
+
+    // Quick clear button restores all 3 clips.
+    await page.locator('#noteFilterClear').click()
+    assert.equal(await page.locator('.item').count(), 3)
+    assert.equal(await page.locator('#noteFilterLabel').textContent(), '按标签筛选')
+
+    // Sort by filename descending (C, B, A).
+    const listNames = () => page.locator('.item strong').allTextContents()
+    assert.deepEqual(await listNames(), ['A.mp4', 'B.mp4', 'C.mp4'])
+    await page.locator('#sortToggle').click()
+    await page.locator('#sortPopover [data-sort="name"]').click()
+    assert.deepEqual(await listNames(), ['C.mp4', 'B.mp4', 'A.mp4'])
+
+    // Sort by tag name ascending: A has '日落'/'空镜', B has '日落'/'夜景', C has no tag -> C always last.
+    await page.locator('#sortToggle').click()
+    await page.locator('#sortPopover [data-sort="tag"]').click()
+    assert.equal((await listNames())[2], 'C.mp4')
+
+    // Edit C's tag last, then sort by edit time (newest first) -> C jumps to top.
+    await page.locator('.item').filter({ hasText:'C.mp4' }).click()
+    await page.waitForTimeout(20)
+    await page.locator('#clipNote').fill('最新')
+    await page.keyboard.press('Enter')
+    await page.locator('#sortToggle').click()
+    await page.locator('#sortPopover [data-sort="updatedAt"]').click()
+    assert.equal((await listNames())[0], 'C.mp4')
+
+    // Remove a single tag chip from A via its × button.
+    await page.locator('.item').filter({ hasText:'A.mp4' }).click()
+    await page.locator('#clipTags .tag-token button').first().click()
+    assert.equal(await page.locator('#clipTags .tag-token').count(), 1)
+
+    // Remove C from library via custom sheet -> moves C.mp4 into 已移出素材/ directory.
+    await page.locator('.item').filter({ hasText:'C.mp4' }).click()
+    await page.locator('.clip-title #more summary').click()
+    await page.locator('#remove').click()
+    await page.locator('#confirmDialog').waitFor({ state:'visible' })
+    await page.locator('#confirmOk').click()
+    await page.waitForFunction(() => document.querySelector('#total').textContent === '2')
+    await assert.rejects(fs.access(c))
+    await fs.access(path.join(dir, '已移出素材', 'C.mp4'))
   } finally {
     if (desktop) await desktop.close().catch(() => {})
     await fs.rm(dir, { recursive:true, force:true })
